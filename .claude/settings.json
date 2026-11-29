@@ -1,0 +1,15 @@
+{
+  "hooks": {
+    "PostToolUse": [
+      {
+        "matcher": "Edit|MultiEdit|Write",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "f=$(jq -r '.tool_input.file_path // empty'); [ -n \"$f\" ] || exit 0; case \"$f\" in *.py) : ;; *) exit 0 ;; esac; top=$(cd \"$(dirname \"$f\")\" 2>/dev/null && git rev-parse --show-toplevel 2>/dev/null) || exit 0; case \"$top\" in */agent-memory-hub) : ;; *) exit 0 ;; esac; b=$(basename \"$f\" .py); case \"$f\" in */tests/test_*.py) t=\"$f\" ;; */scripts/*.py) t=\"$top/tests/test_$b.py\" ;; *) exit 0 ;; esac; [ -f \"$t\" ] || { echo \"[verifica-nao-infere] sem teste para $(basename \"$f\") -- cobertura 0\"; exit 0; }; py=\"$top/.venv/bin/python\"; [ -x \"$py\" ] || py=python3; \"$py\" -c \"import pytest\" 2>/dev/null || { echo \"[pytest] $py sem pytest -- nao da pra medir $t\"; exit 0; }; echo \"[pytest] $t\"; (cd \"$top\" && \"$py\" -m pytest \"$t\" -q 2>&1 | tail -8); exit 0"
+          }
+        ]
+      }
+    ]
+  }
+}
