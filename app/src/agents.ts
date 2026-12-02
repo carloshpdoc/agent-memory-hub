@@ -33,9 +33,34 @@ export function adapterEntry(pkg: string): string {
   return path.join(path.dirname(manifest), rel);
 }
 
+/**
+ * Segredos do hub que o worker NÃO deve herdar: credenciais do backend de memória. O worker
+ * é outro agente de código numa pasta de projeto — ele fala com o hub pelas tools MCP, nunca
+ * direto no banco. Denylist (não allowlist) de propósito: o agente ainda precisa das próprias
+ * chaves de provedor (ANTHROPIC_API_KEY, OPENAI_API_KEY, PATH, HOME…), que ficam intactas.
+ */
+const HUB_SECRET_VARS = new Set([
+  "SUPABASE_SECRET_KEY",
+  "SUPABASE_PUBLISHABLE_KEY",
+  "EMBED_KEY",
+  "DATABASE_URL",
+  "LLAMACPP_API_KEY",
+  "SSH_KEY",
+]);
+
+/** Remove os segredos do hub do env antes de passá-lo a um worker. Puro e testável. */
+export function scrubEnv(src: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
+  const out: NodeJS.ProcessEnv = {};
+  for (const [k, v] of Object.entries(src)) {
+    if (HUB_SECRET_VARS.has(k) || k.endsWith("_SECRET_KEY")) continue; // _SECRET_KEY: rede de segurança p/ segredos futuros
+    out[k] = v;
+  }
+  return out;
+}
+
 /** Marca o agente como aberto pelo console: a ponte de hooks ignora a sessão (o app já a vê pelo ACP). */
 const consoleEnv = (extra: NodeJS.ProcessEnv = {}): NodeJS.ProcessEnv =>
-  ({ ...process.env, AGENT_CONSOLE_SESSION: "1", ...extra });
+  ({ ...scrubEnv(process.env), AGENT_CONSOLE_SESSION: "1", ...extra });
 
 /** Roda um script Node com o próprio binário do Electron (ELECTRON_RUN_AS_NODE): não exige node no PATH. */
 function nodeScript(script: string): LaunchSpec {
