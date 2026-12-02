@@ -138,7 +138,7 @@ export interface Delegation {
 
 export interface PartnerDeps {
   /** Abre o agente na pasta do coordenador como worker; devolve a chave da sessão. */
-  open(agent: string, fromKey: string, delegationId: string): Promise<string>;
+  open(agent: string, fromKey: string, delegationId: string, canEdit: string[]): Promise<string>;
   label(key: string): string;
   cwd(key: string): string;
   busy(key: string): boolean;
@@ -221,7 +221,7 @@ export class Partner {
     if (active >= MAX_ACTIVE) return { ok: false, text: `já há ${active} delegações em andamento; espere uma terminar` };
 
     const d: Delegation = { id: `d${++this.seq}`, from, agent, task, doneWhen, canEdit, state: "trabalhando", nudges: 0, reported: false };
-    const to = await this.deps.open(agent, from, d.id);       // lança se o agente não abre: vira resposta de erro
+    const to = await this.deps.open(agent, from, d.id, d.canEdit);   // canEdit vira sandbox no spawn; lança se o agente não abre
     d.to = to;
     this.delegations.set(d.id, d);
     this.byWorker.set(to, d.id);

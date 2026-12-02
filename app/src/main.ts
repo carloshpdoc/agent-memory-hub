@@ -12,6 +12,7 @@ import type { ExternalEvent } from "./external";
 import { validSessionId } from "./history";
 import { runHistory } from "./historyRunner";
 import { autoAllowOption, Mailbox, Partner, partnerServerEntry, routePartnerCall, type Role, type TerminalSessions } from "./partner";
+import { wrapWithSandbox } from "./sandbox";
 import { createWorktree, repoTop } from "./worktree";
 
 interface SessionRec {
@@ -90,7 +91,7 @@ function pushExternal(e: ExternalEvent) {
 }
 
 /** Abre um agente; com o receptor no ar, a sessão ganha o servidor MCP do console (parceiro). */
-async function startSession(agentId: string, cwd: string, branch: string | undefined, role: Role, label?: string) {
+async function startSession(agentId: string, cwd: string, branch: string | undefined, role: Role, label?: string, canEdit?: string[]) {
   const spec = agentSpec(agentId);
   const key = `s${++counter}`;
   const host = new AgentHost((event) => onHostEvent(key, event));
@@ -99,7 +100,10 @@ async function startSession(agentId: string, cwd: string, branch: string | undef
   control.track(key, { label: rec.label, agentId: spec.id, cwd, branch });
   try {
     const mcp = bridge ? [partnerServerEntry(path.join(__dirname, "partnerMcp.js"), bridge, key, role)] : [];
-    await host.launch(spec.launch(), cwd, mcp);
+    // Worker (delegação): escopo de escrita imposto pelo SO. canEdit vazio = read-only no workspace.
+    // Coordenador/terminal (canEdit indefinido) rodam sem sandbox: é a sessão do próprio usuário.
+    const launch = canEdit === undefined ? spec.launch() : wrapWithSandbox(spec.launch(), { cwd, canEdit });
+    await host.launch(launch, cwd, mcp);
     // a config do próprio agente pode aprovar sozinha (ex. Claude em defaultMode "auto"):
     // toda sessão do app começa num modo que pede permissão, se o agente tiver um
     await host.useAskingMode();
@@ -131,10 +135,10 @@ const control = new Control((key, requestId, optionId) => session(key).host.answ
 const mail = new Mailbox();
 
 const partner = new Partner({
-  async open(agent, fromKey, delegationId) {
+  async open(agent, fromKey, delegationId, canEdit) {
     const term = terminals.get(fromKey);
     const from = term ? { cwd: term.cwd, branch: undefined } : session(fromKey);
-    const info = await startSession(agent, from.cwd, from.branch, "worker", `${agentSpec(agent).label} · ${delegationId}`);
+    const info = await startSession(agent, from.cwd, from.branch, "worker", `${agentSpec(agent).label} · ${delegationId}`, canEdit ?? []);
     win?.webContents.send("session:opened", { ...info, parent: fromKey, parentLabel: term?.label });
     return info.key;
   },
