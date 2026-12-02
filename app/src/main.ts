@@ -6,7 +6,8 @@ import { app, BrowserWindow, dialog, ipcMain, type IpcMainInvokeEvent } from "el
 import path from "node:path";
 import { AGENT_IDS, AGENTS, agentSpec } from "./agents";
 import { AgentHost, type HostEvent } from "./agentHost";
-import { readSpool, startBridge, type Bridge } from "./bridge";
+import { CONSOLE_HOME, readSpool, startBridge, type Bridge } from "./bridge";
+import { appendDelegation, reconcile } from "./delegationLog";
 import { Control } from "./control";
 import type { ExternalEvent } from "./external";
 import { validSessionId } from "./history";
@@ -133,6 +134,7 @@ const terminals: TerminalSessions = new Map();
 /** `amh app` no terminal: a mesma visão das sessões que a tela tem, e as respostas de permissão. */
 const control = new Control((key, requestId, optionId) => session(key).host.answer(requestId, optionId));
 const mail = new Mailbox();
+const DELEGATIONS_LOG = path.join(CONSOLE_HOME, "delegations.jsonl");
 
 const partner = new Partner({
   async open(agent, fromKey, delegationId, canEdit) {
@@ -153,7 +155,10 @@ const partner = new Partner({
     rec.host.prompt(text).catch(() => undefined);     // o erro chega pelos eventos
   },
   notice: (key, text) => { if (!terminals.has(key)) onHostEvent(key, { type: "notice", text }); },
-});
+}, (d) => appendDelegation(DELEGATIONS_LOG, {
+  ts: new Date().toISOString(), id: d.id, from: d.from, to: d.to, agent: d.agent,
+  state: d.state, canEdit: d.canEdit,
+}));
 
 
 async function startExternal() {
@@ -249,6 +254,10 @@ if (cdpPort !== undefined) {
 
 app.whenReady().then(async () => {
   await startExternal();
+  const interrupted = reconcile(DELEGATIONS_LOG);   // workers mortos no último fecho viram "interrompida"
+  if (interrupted.length) {
+    process.stderr.write(`[agent-console] ${interrupted.length} delegação(ões) interrompida(s) no último fecho: ${interrupted.join(", ")}\n`);
+  }
   createWindow();
 });
 app.on("window-all-closed", async () => {

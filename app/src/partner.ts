@@ -178,7 +178,13 @@ export class Partner {
   private queued = new Map<string, string[]>();
   private seq = 0;
 
-  constructor(private readonly deps: PartnerDeps) {}
+  /** persist: grava um snapshot da delegação a cada transição (durabilidade). Opcional: nos
+   *  testes fica indefinido e vira no-op, sem acoplar o Partner ao disco. */
+  constructor(private readonly deps: PartnerDeps, private readonly persist?: (d: Delegation) => void) {}
+
+  private record(d: Delegation): void {
+    this.persist?.(d);
+  }
 
   roleOf(key: string): Role {
     return this.byWorker.has(key) ? "worker" : key.startsWith(TERMINAL_PREFIX) ? "terminal" : "coordenador";
@@ -225,6 +231,7 @@ export class Partner {
     d.to = to;
     this.delegations.set(d.id, d);
     this.byWorker.set(to, d.id);
+    this.record(d);
     this.deps.notice(from, `delegação ${d.id} aberta em ${this.deps.label(to)}`);
     this.deps.prompt(to, taskSpec(d, this.deps.label(from), this.deps.cwd(from)));
     const next = this.roleOf(from) === "terminal"
@@ -241,6 +248,7 @@ export class Partner {
     if (!text) return { ok: false, text: "resposta vazia" };
     d.state = "trabalhando";
     d.nudges = 0;
+    this.record(d);
     this.send(d.to!, `Resposta de ${this.deps.label(from)} (delegação ${d.id}):\n\n${text}`);
     return { ok: true, text: "Resposta entregue. Encerre o seu turno." };
   }
@@ -257,6 +265,7 @@ export class Partner {
     }
     d.state = status === "feito" ? "concluida" : "bloqueada";
     d.reported = true;
+    this.record(d);
     this.send(d.from, [
       `Resultado da delegação ${d.id} (${this.deps.label(worker)}): ${status}`,
       "", summary,
@@ -273,6 +282,7 @@ export class Partner {
     if (!question) return { ok: false, text: "pergunta vazia" };
     d.state = "perguntou";
     d.reported = true;
+    this.record(d);
     this.send(d.from, `Pergunta da delegação ${d.id} (${this.deps.label(worker)}):\n\n${question}\n\nResponda com a ferramenta \`responder\` (delegacao: "${d.id}").`);
     return { ok: true, text: "Pergunta enviada. Encerre o seu turno: a resposta chega como nova mensagem." };
   }
@@ -303,6 +313,7 @@ export class Partner {
 
   private fail(d: Delegation, why: string) {
     d.state = "falhou";
+    this.record(d);
     this.send(d.from, `A delegação ${d.id} (${d.to ? this.deps.label(d.to) : d.agent}) falhou: ${why}. Nada foi entregue; confira o estado real antes de seguir.`);
   }
 
