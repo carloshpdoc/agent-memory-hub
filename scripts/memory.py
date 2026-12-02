@@ -657,6 +657,11 @@ def cmd_work_export(args):
     return subprocess.call([sys.executable, os.path.join(HERE, "work_snapshot.py")] + list(args))
 
 
+def cmd_doctor(args):
+    """Diagnóstico do ambiente: runtimes, build, env, handshake MCP real e Supabase."""
+    return subprocess.call([sys.executable, os.path.join(HERE, "doctor.py")] + list(args))
+
+
 # (comando, args, descrição) — fonte única do help; agrupado por intenção de uso
 HELP_SECTIONS = (
     ("consulta", (
@@ -677,6 +682,7 @@ HELP_SECTIONS = (
     )),
     ("operação", (
         ("health", "", "reconcilia transcripts locais ↔ Supabase e vigia erro de captura"),
+        ("doctor", "[--json] [--verbose]", "diagnóstico do ambiente: runtimes, build, env, handshake MCP real e Supabase"),
         ("import", "", "importa agora as sessões de Codex, Cursor e Cursor CLI desta máquina (onde o nightly não roda) e o uso de tokens das antigas"),
         ("snapshot", "--to <arq.age> [--recipient R]", "máquina sem envio: snapshot cifrado (age) do SQLite local pra levar à mão"),
         ("work-export", "[--to <arq.age>]", "máquina do trabalho num comando: captura local + snapshot cifrado, tudo sob sandbox sem rede"),
@@ -731,7 +737,7 @@ COMMANDS = {"stats": cmd_stats, "recent": cmd_recent, "search": cmd_search, "ask
             "export": cmd_export, "skills": cmd_skills, "nightly": cmd_nightly,
             "extract": cmd_extract, "reprocess": cmd_reprocess, "import": cmd_import, "handoff": cmd_handoff, "sync": cmd_sync,
             "continuar": cmd_continuar, "app": cmd_app, "snapshot": cmd_snapshot, "merge": cmd_merge,
-            "work-export": cmd_work_export, "help": cmd_help}
+            "work-export": cmd_work_export, "doctor": cmd_doctor, "help": cmd_help}
 
 
 def repl():
