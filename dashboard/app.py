@@ -28,7 +28,7 @@ for p in (os.path.join(HERE, "lib"), os.path.join(HERE, "..", "scripts"),
     if os.path.isdir(p):
         sys.path.insert(0, p)
 
-from fastapi import Depends, FastAPI, HTTPException, Query, Request  # noqa: E402
+from fastapi import Body, Depends, FastAPI, HTTPException, Query, Request  # noqa: E402
 from fastapi.responses import FileResponse  # noqa: E402
 from fastapi.staticfiles import StaticFiles  # noqa: E402
 
@@ -249,19 +249,19 @@ def recall():
 
 
 # ---- Capacidades por projeto (scripts/capabilities; a lógica fica em capabilities/web.py) ----
-CAPS_HOME = os.path.join(os.environ.get("TMPDIR", "/tmp"), "amh-dashboard-caps")
+CAPS_HOME = os.path.expanduser("~/.cache/amh-dashboard-caps")   # privado do usuário do serviço (0700)
 
 
 def _caps():
     return caps_repo.Repo(store=S, home=CAPS_HOME, machine="dashboard")
 
 
-async def _caps_call(fn, request=None, **kw):
+def _caps_call(fn, body=None, **kw):
+    """Rotas síncronas (FastAPI as roda num threadpool): a ida ao banco não trava o servidor."""
     try:
-        body = await request.json() if request is not None else None
-        if request is not None and not isinstance(body, dict):
+        if body is not None and not isinstance(body, dict):
             raise ValueError("corpo deve ser um objeto JSON")
-        return fn(_caps(), body, **kw) if request is not None else fn(_caps(), **kw)
+        return fn(_caps(), body, **kw) if body is not None else fn(_caps(), **kw)
     except caps_repo.ConflictError as e:
         raise HTTPException(409, str(e))
     except ValueError as e:
@@ -269,38 +269,38 @@ async def _caps_call(fn, request=None, **kw):
 
 
 @app.get("/api/caps", dependencies=[Depends(auth)])
-async def caps_overview():
-    return await _caps_call(caps_web.overview)
+def caps_overview():
+    return _caps_call(caps_web.overview)
 
 
 @app.get("/api/caps/project", dependencies=[Depends(auth)])
-async def caps_project(name: str, target: str = ""):
-    return await _caps_call(caps_web.project_view, name=name, target=target or None)
+def caps_project(name: str, target: str = ""):
+    return _caps_call(caps_web.project_view, name=name, target=target or None)
 
 
 @app.post("/api/caps/project/draft", dependencies=[Depends(auth)])
-async def caps_draft(request: Request):
-    return await _caps_call(caps_web.save_draft, request)
+def caps_draft(body: dict = Body(...)):
+    return _caps_call(caps_web.save_draft, body)
 
 
 @app.post("/api/caps/project/preview", dependencies=[Depends(auth)])
-async def caps_preview(request: Request):
-    return await _caps_call(caps_web.preview, request)
+def caps_preview(body: dict = Body(...)):
+    return _caps_call(caps_web.preview, body)
 
 
 @app.post("/api/caps/project/approve", dependencies=[Depends(auth)])
-async def caps_approve(request: Request):
-    return await _caps_call(caps_web.approve, request)
+def caps_approve(body: dict = Body(...)):
+    return _caps_call(caps_web.approve, body)
 
 
 @app.post("/api/caps/project/rollback", dependencies=[Depends(auth)])
-async def caps_rollback(request: Request):
-    return await _caps_call(caps_web.rollback, request)
+def caps_rollback(body: dict = Body(...)):
+    return _caps_call(caps_web.rollback, body)
 
 
 @app.post("/api/caps/profile", dependencies=[Depends(auth)])
-async def caps_profile(request: Request):
-    return await _caps_call(caps_web.save_profile, request)
+def caps_profile(body: dict = Body(...)):
+    return _caps_call(caps_web.save_profile, body)
 
 
 @app.get("/")

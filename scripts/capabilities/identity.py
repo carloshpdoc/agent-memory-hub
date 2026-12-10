@@ -73,12 +73,22 @@ def project_id(path, env=os.environ, local_map=None):
 
 
 def account(env=os.environ):
+    """Nome da conta. ~/.claude-<x> -> "<x>" (mesmo nome que o config_sync usa no alvo). Qualquer
+    outro lugar, ou um nome que colidiria com "default", ganha um sufixo do caminho real: duas
+    pastas diferentes nunca viram a mesma conta."""
     d = env.get("CLAUDE_CONFIG_DIR")
     if not d:
         return "default"
-    base = os.path.basename(os.path.normpath(os.path.expanduser(d))).lstrip(".") or "custom"
+    real = os.path.realpath(os.path.expanduser(d))
+    home = os.path.realpath(os.path.expanduser("~"))
+    raw = os.path.basename(real)
+    base = raw.lstrip(".")
     base = base[len("claude-"):] if base.startswith("claude-") else base
-    return re.sub(r"[^A-Za-z0-9._-]+", "-", base)[:40]
+    name = re.sub(r"[^A-Za-z0-9._-]+", "-", base)[:40] or "custom"
+    standard = os.path.dirname(real) == home and raw.startswith(".claude")
+    if not standard or name == "default":
+        name = f"{name}-{hashlib.sha256(real.encode()).hexdigest()[:6]}"
+    return name
 
 
 def machine():

@@ -135,13 +135,18 @@
     const s = C.preview.summary || {}, w = C.preview.resolution.warnings || [], o = C.view.observed;
     const states = ['enabled', 'linked', 'always-on', 'disabled', 'blocked', 'unavailable'];
     const rows = Object.entries(s).map(([k, c]) => `<tr><td>${esc(k)}</td>${states.map((st) => `<td>${esc(c[st] || '')}</td>`).join('')}</tr>`).join('');
-    return `<div class="card"><h3>Rascunho resolvido</h3><table class="caps-table"><tr><th></th>${states.map((x) => `<th>${STATE[x][0]}</th>`).join('')}</tr>${rows}</table>
+    const notes = (C.view.notes || []).map((n) => `<p class="muted small">${esc(n)}</p>`).join('');
+    return `<div class="card"><h3>Rascunho resolvido</h3>${notes}<table class="caps-table"><tr><th></th>${states.map((x) => `<th>${STATE[x][0]}</th>`).join('')}</tr>${rows}</table>
       ${w.map((x) => `<div class="pill warn">${esc(x)}</div>`).join(' ')}</div>
       <div class="card"><h3>Observado numa sessão real</h3>${o ? `
         <p>${esc(fmtDate(o.at))} · Claude Code ${esc(o.claude_code_version || '?')} · rev ${esc(o.revision ?? '?')}</p>
-        <p>${o.leaks ? `<span class="pill bad">${esc(o.leaks)} divergência(s)</span>` : '<span class="pill ok">bate com o desejado</span>'}
+        ${o.current ? '' : `<p><span class="pill warn">observado é da rev ${esc(o.revision ?? '?')}, a aprovada é a rev ${esc(o.approved_revision ?? '—')}: NÃO verificado</span></p>`}
+        <p>${o.leaks ? `<span class="pill bad">${esc(o.leaks)} divergência(s)</span>` : (o.current ? '<span class="pill ok">MCPs, plugins e skills batem com o desejado</span>' : '')}
         MCP ${esc(o.counts?.mcp_servers ?? '?')} · skills ${esc(o.counts?.skills ?? '?')} · plugins ${esc(o.counts?.plugins ?? '?')}
-        ${o.usage ? ` · ${esc(o.usage.descendants)} processos filhos, ${esc(o.usage.descendants_rss_mib)} MiB (RSS somado)` : ''}</p>`
+        ${o.usage && !o.usage.invalid ? ` · pico de ${esc(o.usage.descendants)} processos filhos, ${esc(o.usage.descendants_rss_mib)} MiB (RSS somado)` : ''}
+        ${o.usage && o.usage.invalid ? ` · <span class="pill warn">benchmark inválido: ${esc(o.usage.invalid)}</span>` : ''}</p>
+        ${(o.problems || []).length ? `<div class="mono small">${o.problems.slice(0, 20).map(esc).join('<br>')}</div>` : ''}
+        <p class="muted small">Hooks: contados por evento, sem saber qual comando rodou — não entram no "bate com o desejado".</p>`
       : '<p class="muted">Ainda não verificado. Na máquina: <span class="mono">amh project verify --bench</span> (sobe uma sessão de teste e compara).</p>'}
       <p class="muted">Selecionado aqui = desejado. Só o <em>observado</em> prova que está ativo.</p></div>`;
   }

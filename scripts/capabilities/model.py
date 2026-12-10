@@ -56,6 +56,12 @@ BUILTIN_PROFILES = {
 }
 
 
+# Plugins que trazem hooks de segurança: nenhuma config de projeto (CLI ou dashboard) os desliga.
+# "Protegido" = segue a config GLOBAL do usuário (não força ligar). Só o dono da máquina libera, no
+# policy.json local: {"unprotect": ["plugin:hookify@*"]}.
+DEFAULT_PROTECTED = ("plugin:security-guidance@*", "plugin:claude-security@*", "plugin:hookify@*")
+
+
 class ModelError(ValueError):
     """Documento ou alteração inválida — a mensagem diz o quê."""
 
@@ -144,16 +150,33 @@ def approve(doc, now_iso):
     """O rascunho vira a configuração aprovada, numa revisão nova. Intenção explícita da pessoa."""
     out = copy.deepcopy(doc)
     cfg = validate_config(out.get("draft") or empty_config())
-    rev = (out["approved"] or {}).get("revision", 0) + 1
+    rev = max((out["approved"] or {}).get("revision", 0), out.get("last_revision", 0)) + 1
     out["approved"] = {**cfg, "revision": rev, "approved_at": now_iso}
     out["revisions"] = (out.get("revisions") or [])[-(MAX_REVISIONS - 1):] + [
         {"revision": rev, "approved_at": now_iso, "config": cfg}]
+    out["last_revision"] = rev
+    return out
+
+
+def revoke(doc, now_iso):
+    """Revoga a configuração aprovada: o projeto volta a iniciar como hoje (passthrough). Fica no
+    histórico como uma revisão sem config; offline, o cache local guarda o marcador de revogação."""
+    if not doc.get("approved"):
+        raise ModelError("nada a revogar: não há configuração aprovada")
+    out = copy.deepcopy(doc)
+    rev = out["approved"].get("revision", 0) + 1
+    out["approved"] = None
+    out["revisions"] = (out.get("revisions") or [])[-(MAX_REVISIONS - 1):] + [
+        {"revision": rev, "approved_at": now_iso, "config": None, "revoked": True}]
+    out["last_revision"] = rev
     return out
 
 
 def rollback(doc, revision, now_iso):
     """Volta a uma revisão anterior criando uma revisão NOVA (o histórico nunca é reescrito)."""
     hit = next((r for r in doc.get("revisions") or [] if r.get("revision") == revision), None)
+    if hit and hit.get("revoked"):
+        raise ModelError(f"a revisão {revision} é uma revogação: escolha uma revisão com configuração")
     if not hit:
         raise ModelError(f"revisão {revision} não está no histórico")
     staged = copy.deepcopy(doc)

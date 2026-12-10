@@ -10,13 +10,18 @@ amh capabilities | profiles | project | resolve | launch  — Agent Capabilities
   amh project inspect                       config (draft x approved), source, resolution summary
   amh project set [--profiles a,b] [--mode hybrid|strict]
   amh project enable|disable|unset --mcp N --skill N --hook N --plugin N --id ID   (draft)
-  amh project diff | approve | rollback <revision>
+  amh project diff | approve | rollback <revision> | revoke
   amh project verify [--bench]              real lab session: desired x observed (+ processes/RSS)
   amh resolve [--json] [--draft] [--enable P] [--disable P] [--tool claude]   (never writes, never starts anything)
   amh launch claude [args...]               resolve -> generated files -> exec claude with them
 
 Every command takes --dir (default: current directory) to pick the project. Account = the
 CLAUDE_CONFIG_DIR in effect. Nothing here prints a credential.
+
+`launch` is meant to sit behind the shell's `claude` (docs/capabilities.md): subcommands like
+`claude mcp …`, --version and --help go straight to the binary; AMH_LAUNCH=0 skips it; inside a
+launched session it does not re-apply (AMH_LAUNCH_DEPTH) and a wrapper loop is stopped. If the approved selection cannot be applied it starts
+nothing and says how to start without it — it does not silently start with everything on.
 """
 import argparse
 import json
@@ -31,6 +36,19 @@ sys.path.insert(0, os.path.dirname(HERE))                         # scripts/
 from capabilities import catalog, claude_adapter, identity, model, repo, resolver  # noqa: E402
 
 KIND_FLAGS = (("mcp", "mcp"), ("skill", "skill"), ("hook", "hook"), ("plugin", "plugin"))
+# `claude <subcomando>` não abre sessão: vai direto ao binário (lista do `claude --help`, 2.1.341)
+CLAUDE_SUBCOMMANDS = frozenset({
+    "accept-program", "agents", "attach", "auth", "auto-mode", "config", "doctor", "gateway", "import",
+    "install", "kill", "logs", "mcp", "migrate-installer", "plugin", "plugins", "purge", "respawn", "rm",
+    "setup-token", "stop", "ultrareview", "update", "upgrade"})
+CLAUDE_INFO_FLAGS = frozenset({"-v", "--version", "-h", "--help"})
+MAX_LAUNCH_DEPTH = 3       # 1 = dentro de uma sessão lançada (não reaplica); 3 = laço de wrapper: aborta
+# skills embutidas no Claude Code 2.1.341 (medido: sessão sem fonte 'user', E5). Fora desta lista e
+# fora do catálogo = desconhecida = divergência no verify.
+BUILTIN_SKILLS = {"2.1.341": frozenset({
+    "deep-research", "design", "design-sync", "dataviz", "update-config", "verify", "debug", "code-review",
+    "simplify", "batch", "fewer-permission-prompts", "doctor", "claude-approvals", "loop", "schedule",
+    "claude-api", "workflow-authoring", "run", "run-skill-generator", "plugin-authoring"})}
 
 
 def _store_factory():
@@ -65,8 +83,10 @@ class Ctx:
         self.policy = _load(os.path.join(self.home, "policy.json"), {})
         self.local = _load(os.path.join(self.home, "local", identity.safe_name(self.name) + ".json"), {})
         self.observed_path = os.path.join(self.home, "observed", identity.safe_name(self.target) + ".json")
-        self.inventory = catalog.inventory(self.config_dir, self.root, self.hook_defs, _load(self.observed_path, {}))
-        self.repo = repo.Repo(store_factory=store_factory, home=self.home)
+        self.skipped = []
+        self.inventory = catalog.inventory(self.config_dir, self.root, self.hook_defs,
+                                           _load(self.observed_path, {}), skipped=self.skipped)
+        self.repo = repo.Repo(store_factory=store_factory, home=self.home, env=env)
 
     def find(self, kind, name):
         """id de uma capacidade pelo nome; nome ambíguo (mesmo nome em fontes diferentes) = erro."""
@@ -80,73 +100,95 @@ class Ctx:
         return hits[0]["id"]
 
 
-def approvals_for(ctx, timeout):
-    """{capability id: status} das aprovações da Sincronização para este alvo (rejeitado = bloqueado)."""
-    out = {}
-
-    def work():
-        st = ctx.repo.store()
-        if st is None:
-            return
-        names = {"skill": "skill:user:{}", "mcp": "mcp:user:{}", "plugin": "plugin:{}"}
-        items = {i["id"]: i for i in st.config_items(["skill", "mcp", "plugin"])}
-        for a in st.all_assignments():
-            it = items.get(a["item_id"])
-            if not it or a["machine"] != ctx.target:
-                continue
-            nm = it["name"].split(":", 1)[1] if it["kind"] in ("mcp", "plugin") else it["name"]
-            out[names[it["kind"]].format(nm)] = a["status"]
-    _bounded(work, timeout)
-    return out
-
-
 def _bounded(fn, timeout):
-    """Roda fn com teto de tempo. Lento/offline = segue sem (o chamador usa cache)."""
+    """(valor, motivo, exceção). Lento: (None, 'store lento', None) — a thread fica para trás e o
+    chamador fecha o repo, então ela não muda mais nada que importe."""
     box = {}
 
     def run():
         try:
             box["v"] = fn()
-        except Exception as e:   # registrado, não engolido: o chamador olha box
-            box["err"] = f"{type(e).__name__}: {e}"
+        except Exception as e:   # registrado, não engolido: o chamador decide
+            box["exc"] = e
     t = threading.Thread(target=run, daemon=True)
     t.start()
     t.join(timeout)
     if t.is_alive():
-        return None, f"store lento (> {timeout}s)"
-    return box.get("v"), box.get("err")
+        return None, f"store lento (> {timeout}s)", None
+    if "exc" in box:
+        return None, f"{type(box['exc']).__name__}: {box['exc']}", box["exc"]
+    return box.get("v"), None, None
 
 
-def load_config(ctx, draft=False, timeout=None):
-    """(config aprovada|rascunho|None, doc, meta). Com timeout: nunca espera a rede além dele."""
-    if timeout is None:
+class Fetched:
+    """O que vem do store para resolver um projeto — sempre obtido junto, sob o mesmo teto de tempo."""
+
+    def __init__(self, doc, meta, profiles, approvals, approvals_meta, draft=False):
+        self.doc, self.meta, self.profiles = doc, meta, profiles
+        self.approvals, self.approvals_meta = approvals, approvals_meta
+        self.cfg = (doc["draft"] if draft else doc.get("approved")) if doc else None
+
+
+def fetch(ctx, timeout=None, draft=False):
+    """Config do projeto e — só se houver config a aplicar — perfis e rejeições da Sincronização (em
+    paralelo), tudo sob o mesmo teto. Lento/fora: fecha o repo e lê tudo do cache. Documento inválido
+    no store é erro, nunca 'offline'."""
+    def work():
         doc, meta = ctx.repo.project(ctx.name)
+        cfg = (doc["draft"] if draft else doc.get("approved")) if doc else None
+        if not cfg:
+            return doc, meta, None, None, {"source": "not-needed"}
+        box = {}
+        th = threading.Thread(target=lambda: box.update(appr=ctx.repo.approvals(ctx.target)), daemon=True)
+        th.start()
+        profs = ctx.repo.profiles()
+        th.join()
+        appr, ameta = box.get("appr", (None, {"source": "none", "reason": "consulta de aprovações falhou"}))
+        return doc, meta, profs, appr, ameta
+    if timeout is None:
+        v = work()
     else:
-        got, err = _bounded(lambda: ctx.repo.project(ctx.name), timeout)
-        if got is None:
-            ctx.repo._st, ctx.repo._factory = None, None          # daqui em diante: só cache
-            ctx.repo.offline_reason = err or "store indisponível"
-            doc, meta = ctx.repo.project(ctx.name)
-        else:
-            doc, meta = got
-    if not doc:
-        return None, None, meta
-    return (doc["draft"] if draft else doc.get("approved")), doc, meta
+        v, why, exc = _bounded(work, timeout)
+        if isinstance(exc, (model.ModelError, catalog.InventoryError, claude_adapter.AdapterError)):
+            raise exc
+        if v is None:
+            ctx.repo.close(why or "store indisponível")
+            v = work()
+    return Fetched(*v, draft=draft)
 
 
-def do_resolve(ctx, cfg, run=None, approvals=None):
-    return resolver.resolve(ctx.inventory, cfg, profiles=ctx.repo.profiles(), policy=ctx.policy,
-                            approvals=approvals, local=ctx.local, run=run)
+def approvals_warning(f):
+    m = f.approvals_meta or {}
+    if m.get("source") in ("remote", "not-needed"):
+        return None
+    if m.get("source") == "cache":
+        return f"aprovações da Sincronização do cache local (há {m.get('age_hours')} h)"
+    return ("aprovações da Sincronização INDISPONÍVEIS: itens rejeitados lá não estão bloqueados nesta"
+            f" execução ({m.get('reason')})")
+
+
+def do_resolve(ctx, f, run=None):
+    res = resolver.resolve(ctx.inventory, f.cfg, profiles=f.profiles, policy=ctx.policy,
+                           approvals=f.approvals or {}, local=ctx.local, run=run)
+    w = approvals_warning(f)
+    if w and res["mode"] != "passthrough":
+        res["warnings"] = sorted(set(res["warnings"]) | {w})
+    if ctx.skipped and res["mode"] != "passthrough":
+        res["warnings"] = sorted(set(res["warnings"]) | {f"{len(ctx.skipped)} item(ns) do catálogo ignorados"
+                                                         " (amh capabilities list mostra quais)"})
+    return res
 
 
 # ---- saída ---------------------------------------------------------------------------------
 def _src(meta):
     if not meta:
         return "?"
+    if meta.get("revoked"):
+        return f"revogada (marcador local há {meta.get('age_hours')} h)"
     if meta["source"] == "cache":
         return f"cache local há {meta.get('age_hours')} h (DESATUALIZADO: {meta.get('reason')})"
     if meta["source"] == "none":
-        return f"nenhuma (sem rede e sem cache: {meta.get('reason')})"
+        return f"nenhuma (sem rede e sem cache válido: {meta.get('reason')})"
     return "store"
 
 
@@ -178,20 +220,23 @@ def cmd_capabilities(a):
         doc, meta = ctx.repo.project(ctx.name)
         if doc is None and meta["source"] == "remote":     # aparece no PWA; nada é aprovado aqui
             ctx.repo.save_project(ctx.name, model.new_project(ctx.project, ctx.account, os.path.basename(ctx.root)), None)
-        print(f"publicado para o PWA: {ctx.target} ({len(account)} da conta) + {ctx.project} ({len(proj)} do projeto)")
+        print(f"publicado para o PWA: {ctx.target} ({len(account)} da conta) + {ctx.project} ({len(proj)} do projeto)"
+              + (f"; {len(ctx.skipped)} ignorado(s)" if ctx.skipped else ""))
         return 0
     items = [i for i in ctx.inventory if not a.kind or i["kind"] == a.kind]
     if a.action == "inspect":
         cid = ctx.find(None, a.name)
-        print(json.dumps(next(i for i in items if i["id"] == cid), indent=2, ensure_ascii=False))
+        print(json.dumps(next(i for i in ctx.inventory if i["id"] == cid), indent=2, ensure_ascii=False))
         return 0
     if a.json:
-        print(json.dumps(items, indent=2, ensure_ascii=False))
+        print(json.dumps({"items": items, "skipped": ctx.skipped}, indent=2, ensure_ascii=False))
         return 0
     for i in items:
         flags = ("obrig " if i["mandatory"] else "") + ("" if i["available"] else "INDISP ")
         print(f"{i['id']:60} {flags}{i.get('description', '')[:60]}")
-    print(f"{len(items)} capacidades ({ctx.target})")
+    for s in ctx.skipped:
+        print(f"IGNORADO  {s['what']}  — {s['why']}")
+    print(f"{len(items)} capacidades, {len(ctx.skipped)} ignoradas ({ctx.target})")
     return 0
 
 
@@ -234,6 +279,8 @@ def cmd_project(a):
         for n in ctx.repo.projects():
             print(n)
         return 0
+    if a.action == "verify":
+        return verify(ctx, bench=a.bench)
     doc, meta = ctx.repo.project(ctx.name)
     if a.action == "inspect":
         print(json.dumps({"project": ctx.project, "identity": ctx.how, "account": ctx.account,
@@ -243,8 +290,6 @@ def cmd_project(a):
                           "revisions": [r["revision"] for r in (doc or {}).get("revisions", [])]},
                          indent=2, ensure_ascii=False))
         return 0
-    if a.action == "verify":
-        return verify(ctx, bench=a.bench)
     if meta["source"] != "remote":
         raise SystemExit(f"amh: editar precisa do store ({_src(meta)})")
     base = meta.get("item_hash")
@@ -263,84 +308,119 @@ def cmd_project(a):
     elif a.action in ("enable", "disable", "unset"):
         doc = model.set_draft(doc, {a.action: _ids_from(ctx, a)})
     elif a.action == "approve":
-        pending = model.diff(doc.get("approved"), doc["draft"])
-        if doc.get("approved") and not pending:
+        if doc.get("approved") and not model.diff(doc.get("approved"), doc["draft"]):
             print("nada a aprovar: o rascunho é igual à configuração aprovada")
             return 0
         doc = model.approve(doc, now)
     elif a.action == "rollback":
         doc = model.rollback(doc, int(a.revision), now)
+    elif a.action == "revoke":
+        doc = model.revoke(doc, now)
     ctx.repo.save_project(ctx.name, doc, base)
-    state = f"aprovada rev {doc['approved']['revision']}" if a.action in ("approve", "rollback") else "rascunho salvo"
-    print(f"{ctx.name}: {state}")
-    if a.action not in ("approve", "rollback"):
+    if a.action in ("approve", "rollback"):
+        print(f"{ctx.name}: aprovada rev {doc['approved']['revision']}")
+    elif a.action == "revoke":
+        print(f"{ctx.name}: revogada (rev {doc['last_revision']}) — o projeto volta a iniciar como hoje")
+    else:
+        print(f"{ctx.name}: rascunho salvo")
         print("  pendente de aprovação:", json.dumps(model.diff(doc.get("approved"), doc["draft"]), ensure_ascii=False))
     return 0
 
 
 def cmd_resolve(a):
     ctx = Ctx(a.dir)
-    cfg, _doc, meta = load_config(ctx, draft=a.draft)
+    f = fetch(ctx, timeout=float(os.environ.get("AMH_CAPS_TIMEOUT", "10")), draft=a.draft)
     run = {"enable": a.enable or [], "disable": a.disable or []} if (a.enable or a.disable) else None
-    res = do_resolve(ctx, cfg, run=run, approvals=approvals_for(ctx, 5))
+    res = do_resolve(ctx, f, run=run)
     if a.json:
         out = {"project": ctx.project, "account": ctx.account, "target": ctx.target, "tool": a.tool,
-               "config_source": meta, "revision": (cfg or {}).get("revision"), **res}
+               "config_source": f.meta, "approvals_source": f.approvals_meta,
+               "revision": (f.cfg or {}).get("revision"), "skipped": ctx.skipped, **res}
         if res["mode"] != "passthrough":
             built = claude_adapter.build(res, ctx.inventory, ctx.hook_defs)   # sem segredos (local_mcp=None)
             out["claude"] = {"settings": built["settings"], "warnings": built["warnings"],
                              "argv_preview": claude_adapter.argv("<gen>", res["mode"], [])}
         print(json.dumps(out, indent=2, ensure_ascii=False))
     else:
-        print_resolution(ctx, res, meta, show_all=a.all)
+        print_resolution(ctx, res, f.meta, show_all=a.all)
     return 0
 
 
 def prepare_launch(ctx, timeout):
-    """(argv extra do claude, env extra, linha de status) — ou (None, {}, motivo) para passthrough."""
-    cfg, _doc, meta = load_config(ctx, timeout=timeout)
-    if not cfg:
-        return None, {}, f"amh: {ctx.project} sem configuração aprovada ({_src(meta)}) — iniciando como hoje"
-    approvals = approvals_for(ctx, timeout) if meta["source"] == "remote" else {}
-    res = do_resolve(ctx, cfg, approvals=approvals)
+    """Resolve e gera. -> dict com gen (dir|None = passthrough), mode, env, line, res, cfg, meta."""
+    f = fetch(ctx, timeout=timeout)
+    if not f.cfg:
+        return {"gen": None, "mode": "passthrough", "env": {}, "res": None, "cfg": None, "meta": f.meta,
+                "line": f"amh: {ctx.project} sem configuração aprovada ({_src(f.meta)}) — iniciando como hoje"}
+    res = do_resolve(ctx, f)
     built = claude_adapter.build(res, ctx.inventory, ctx.hook_defs,
                                  local_mcp=lambda n, s: catalog.local_mcp_config(ctx.config_dir, ctx.root, n, s),
                                  key=claude_adapter.digest_key(ctx.home) if res["mode"] == "strict" else b"")
-    path, man, reused = claude_adapter.generate(built, ctx.project, ctx.account, {
-        "target": ctx.target, "revision": cfg.get("revision"), "config_source": meta["source"],
-        "stale": meta.get("stale", False)})
+    path, man, _reused = claude_adapter.generate(built, ctx.project, ctx.account, {
+        "target": ctx.target, "revision": f.cfg.get("revision"), "config_source": f.meta["source"],
+        "stale": f.meta.get("stale", False)})
     c = man["counts"]
-    line = (f"amh: {ctx.project} rev {cfg.get('revision')} [{res['mode']}] fonte={_src(meta)} — "
+    line = (f"amh: {ctx.project} rev {f.cfg.get('revision')} [{res['mode']}] fonte={_src(f.meta)} — "
             f"plugins {c['enabledPlugins']}, skills off {c['skillOverrides_off']}, "
             f"MCP negados {c['deniedMcpServers']}, hooks opcionais {c['optional_hooks']} → {path}")
-    for w in res["warnings"] + built["warnings"]:
+    for w in sorted(set(res["warnings"] + man["warnings"])):
         line += f"\n  ! {w}"
-    return (path, res["mode"]), {"AMH_CAPS_DIR": path, "AMH_CAPS_PROJECT": ctx.project}, line
+    return {"gen": path, "mode": res["mode"], "env": {"AMH_CAPS_DIR": path, "AMH_CAPS_PROJECT": ctx.project},
+            "res": res, "cfg": f.cfg, "meta": f.meta, "line": line}
+
+
+def launch_argv(args):
+    """(aplica capacidades?, args). Subcomando/info do claude vai direto; o resto abre sessão."""
+    args = list(args)
+    if args[:1] == ["--"]:
+        args = args[1:]
+    first = args[0] if args else ""
+    return not (first in CLAUDE_SUBCOMMANDS or first in CLAUDE_INFO_FLAGS), args
 
 
 def cmd_launch(a):
     if a.tool != "claude":
         raise SystemExit(f"amh: launch {a.tool}: adaptador ainda não implementado (só claude; veja a matriz)")
     binary = os.environ.get("AMH_CLAUDE_BIN", "claude")
-    ctx = Ctx(a.dir)
-    timeout = float(os.environ.get("AMH_CAPS_TIMEOUT", "3"))
-    gen, extra_env, line = prepare_launch(ctx, timeout)
-    print(line, file=sys.stderr)
-    args = list(a.args)
-    if args[:1] == ["--"]:
-        args = args[1:]
-    cmd = [binary, *args] if gen is None else claude_adapter.argv(gen[0], gen[1], args, binary)
-    os.execvpe(binary, cmd, {**os.environ, **extra_env})
+    apply, args = launch_argv(a.args)
+    depth = int(os.environ.get("AMH_LAUNCH_DEPTH") or 0)
+    if depth >= MAX_LAUNCH_DEPTH:
+        print(f"amh: recursão detectada (profundidade {depth}): AMH_CLAUDE_BIN aponta para algo que chama"
+              " `amh launch` de novo? Nada foi iniciado.", file=sys.stderr)
+        return 2
+    if depth >= 1:
+        print("amh: launch chamado de dentro de uma sessão já lançada — iniciando direto, sem reaplicar",
+              file=sys.stderr)
+        apply = False
+    if os.environ.get("AMH_LAUNCH") == "0":
+        apply = False
+    child_env = {**os.environ, "AMH_LAUNCH_DEPTH": str(depth + 1)}
+    if not apply:
+        os.execvpe(binary, [binary, *args], child_env)
+        return 0          # só alcançado se exec retornar (testes): nunca seguir para o fluxo abaixo
+    try:
+        ctx = Ctx(a.dir)
+        L = prepare_launch(ctx, float(os.environ.get("AMH_CAPS_TIMEOUT", "3")))
+    except (catalog.InventoryError, claude_adapter.AdapterError, model.ModelError, OSError) as e:
+        print(f"amh: não foi possível aplicar as capacidades aprovadas deste projeto: {e}\n"
+              "  nada foi iniciado. Para iniciar sem elas: `command claude …` ou AMH_LAUNCH=0", file=sys.stderr)
+        return 2
+    print(L["line"], file=sys.stderr)
+    cmd = [binary, *args] if L["gen"] is None else claude_adapter.argv(L["gen"], L["mode"], args, binary)
+    os.execvpe(binary, cmd, {**child_env, **L["env"]})
+    return 0
 
 
 # ---- verificação real ----------------------------------------------------------------------
 PROBE = ["-p", "reply with just: ok", "--model", "haiku", "--max-turns", "1",
-         "--output-format", "stream-json", "--verbose"]
+         "--output-format", "stream-json", "--verbose", "--include-hook-events"]
+PROBE_TIMEOUT_S = 300
 
 
 def _tree_usage(root_pid):
-    """(descendentes, RSS dos descendentes em MiB) pelo ps — RSS somado NÃO é memória exclusiva."""
-    out = subprocess.run(["ps", "-axo", "pid=,ppid=,rss="], capture_output=True, text=True).stdout
+    """(descendentes, RSS dos descendentes em MiB) pelo ps — RSS somado NÃO é memória exclusiva, e
+    processo que se desanexa (reparent para o launchd) não entra."""
+    out = subprocess.run(["ps", "-axo", "pid=,ppid=,rss="], capture_output=True, text=True, check=True).stdout
     kids, rss = {}, {}
     for ln in out.splitlines():
         p = ln.split()
@@ -355,116 +435,180 @@ def _tree_usage(root_pid):
     return len(seen), round(sum(rss.get(x, 0) for x in seen) / 1024, 1)
 
 
-def probe(cmd, cwd, bench=False, interval=0.25):
-    """Sessão real de laboratório (não capturada pela memória). Com bench, amostra a árvore de
-    processos do início ao fim e guarda o PICO (uma sessão -p vive poucos segundos: medir depois
-    dela acabar daria zero)."""
-    env = {**os.environ, "AMH_NO_CAPTURE": "1"}
-    t0 = time.time()
-    p = subprocess.Popen(cmd, cwd=cwd, env=env, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)
-    peak = {"descendants": 0, "descendants_rss_mib": 0.0, "self_rss_mib": 0.0, "samples": 0}
-    stop = threading.Event()
-
-    def sample():
-        while not stop.is_set() and p.poll() is None:
-            n, rss = _tree_usage(p.pid)
-            me = _rss(p.pid) or 0.0
-            peak["samples"] += 1
-            peak["descendants"] = max(peak["descendants"], n)
-            peak["descendants_rss_mib"] = max(peak["descendants_rss_mib"], rss)
-            peak["self_rss_mib"] = max(peak["self_rss_mib"], me)
-            stop.wait(interval)
-    th = threading.Thread(target=sample, daemon=True)
-    if bench:
-        th.start()
-    init, result, init_s = None, None, None
-    for line in p.stdout:
-        try:
-            e = json.loads(line)
-        except ValueError:
-            continue
-        if init is None and e.get("type") == "system" and e.get("subtype") == "init":
-            init, init_s = e, round(time.time() - t0, 1)
-        if e.get("type") == "result":
-            result = e.get("subtype")
-    p.wait(timeout=300)
-    stop.set()
-    usage = None
-    if bench:
-        th.join(2)
-        usage = {"init_s": init_s, "total_s": round(time.time() - t0, 1), **peak,
-                 "note": "pico durante a sessão; RSS somado não é memória exclusiva"}
-        if not peak["samples"]:
-            usage["note"] = "SEM AMOSTRAS: a sessão terminou antes da 1a medição — benchmark inválido"
-    return init, usage, result
-
-
 def _rss(pid):
     out = subprocess.run(["ps", "-o", "rss=", "-p", str(pid)], capture_output=True, text=True).stdout.strip()
     return round(int(out) / 1024, 1) if out.isdigit() else None
 
 
+def probe(cmd, cwd, bench=False, interval=0.25, timeout=PROBE_TIMEOUT_S):
+    """Sessão real de laboratório (não capturada pela memória) -> (init, usage, result, diag).
+    diag conta linhas não-JSON, hooks por evento, returncode, cauda do stderr e se o watchdog matou.
+    Com bench, amostra a árvore de processos do início ao fim e guarda o PICO; sem amostras o
+    benchmark é declarado inválido, sem números."""
+    env = {**os.environ, "AMH_NO_CAPTURE": "1"}
+    t0 = time.time()
+    p = subprocess.Popen(cmd, cwd=cwd, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+    stop = threading.Event()
+    peak = {"descendants": 0, "descendants_rss_mib": 0.0, "self_rss_mib": 0.0, "samples": 0, "sample_errors": 0}
+    killed = {"v": False}
+
+    def watchdog():
+        if not stop.wait(timeout) and p.poll() is None:
+            killed["v"] = True
+            p.kill()
+
+    def sample():
+        while not stop.is_set() and p.poll() is None:
+            try:
+                n, rss = _tree_usage(p.pid)
+                me = _rss(p.pid) or 0.0
+            except Exception:                 # contado: um pico parcial não vira número válido calado
+                peak["sample_errors"] += 1
+            else:
+                peak["samples"] += 1
+                peak["descendants"] = max(peak["descendants"], n)
+                peak["descendants_rss_mib"] = max(peak["descendants_rss_mib"], rss)
+                peak["self_rss_mib"] = max(peak["self_rss_mib"], me)
+            stop.wait(interval)
+    err_tail = []
+    errt = threading.Thread(target=lambda: err_tail.extend(p.stderr.read().splitlines()[-20:]), daemon=True)
+    errt.start()
+    threading.Thread(target=watchdog, daemon=True).start()
+    th = threading.Thread(target=sample, daemon=True)
+    if bench:
+        th.start()
+    init, result, init_s, non_json = None, None, None, 0
+    hooks = {}
+    for line in p.stdout:
+        try:
+            e = json.loads(line)
+        except ValueError:
+            non_json += 1
+            continue
+        if init is None and e.get("type") == "system" and e.get("subtype") == "init":
+            init, init_s = e, round(time.time() - t0, 1)
+        st = e.get("subtype") or ""
+        if e.get("type") == "system" and st in ("hook_started", "hook_response"):
+            h = hooks.setdefault(e.get("hook_event") or "?", {"started": 0, "ok": 0, "failed": 0})
+            if st == "hook_started":
+                h["started"] += 1
+            elif str(e.get("exit_code")) == "0" and e.get("outcome") in (None, "success"):
+                h["ok"] += 1
+            else:
+                h["failed"] += 1
+        if e.get("type") == "result":
+            result = e.get("subtype")
+    p.wait()
+    total_s = round(time.time() - t0, 1)
+    stop.set()
+    errt.join(2)
+    diag = {"returncode": p.returncode, "non_json_lines": non_json, "watchdog_killed": killed["v"],
+            "stderr_tail": err_tail[-5:], "hooks": hooks}
+    usage = None
+    if bench:
+        th.join(2)
+        if not peak["samples"]:
+            usage = {"invalid": f"nenhuma amostra ({peak['sample_errors']} erros de amostragem): benchmark inválido"}
+        else:
+            usage = {"init_s": init_s, "total_s": total_s, **peak,
+                     "expected_samples": int(total_s / interval),
+                     "note": "pico durante a sessão; RSS somado não é memória exclusiva; processos que se"
+                             " desanexam da árvore não entram"}
+    return init, usage, result, diag
+
+
 def compare(res, init, inventory=()):
-    """desejado x observado, só pelo que o init da sessão diz. Tudo que carregou sem ter sido
-    selecionado é divergência: 'conhecido' (devia estar desligado) ou 'desconhecido' (o catálogo
-    não sabe que existe). Só o que é embutido no Claude Code fica de fora, e é contado à parte."""
+    """desejado x observado, só pelo que o init da sessão diz. Divergência: o que carregou sem ser
+    selecionado (conhecido ou desconhecido do catálogo), o que foi selecionado e não carregou, e MCP
+    selecionado que não está 'connected'. Skills embutidas só são aceitas pela lista da versão."""
     eff = res["effective"]
     known = {i["name"] for i in inventory}
+    version = init.get("claude_code_version")
+    builtin_names = BUILTIN_SKILLS.get(version)
     obs_mcp = {s["name"]: s.get("status") for s in init.get("mcp_servers", [])}
     obs_sk = set(init.get("skills", []))
     obs_pl = {p.get("source") or p.get("name") for p in init.get("plugins", [])}
     on_pl = {k for k, v in eff["plugins"].items() if v}
     builtin_pl = {x for x in obs_pl if str(x).endswith("@builtin")}
     want_mcp, want_sk = set(eff["mcp"]), set(eff["skills"])
-    extra_mcp = set(obs_mcp) - want_mcp
-    extra_pl = obs_pl - on_pl - builtin_pl
-    builtin_sk = {x for x in obs_sk if ":" not in x and x not in known}
-    extra_sk = obs_sk - want_sk - builtin_sk
+    builtin_sk = {x for x in obs_sk if builtin_names is not None and x in builtin_names}
     split = lambda xs: {"known": sorted(x for x in xs if x in known),           # noqa: E731
                         "unknown": sorted(x for x in xs if x not in known)}
-    return {"mcp_selected_missing": sorted(want_mcp - set(obs_mcp)),
+    return {"claude_code_version": version, "builtin_list_known": builtin_names is not None,
+            "mcp_selected_missing": sorted(want_mcp - set(obs_mcp)),
+            "mcp_selected_not_connected": {n: obs_mcp[n] for n in sorted(want_mcp & set(obs_mcp))
+                                           if obs_mcp[n] != "connected"},
             "plugins_on_missing": sorted(on_pl - obs_pl),
-            "mcp_not_selected_but_loaded": split(extra_mcp),
-            "plugins_not_selected_but_loaded": split(extra_pl),
-            "skills_not_selected_but_listed": split(extra_sk),
+            "mcp_not_selected_but_loaded": split(set(obs_mcp) - want_mcp),
+            "plugins_not_selected_but_loaded": split(obs_pl - on_pl - builtin_pl),
+            "skills_not_selected_but_listed": split(obs_sk - want_sk - builtin_sk),
             "builtin": {"plugins": len(builtin_pl), "skills": len(builtin_sk)},
-            "mcp_status": obs_mcp,
             "counts": {k: len(init.get(k, [])) for k in ("mcp_servers", "plugins", "skills", "slash_commands",
                                                           "agents", "tools")}}
 
 
+def problems(cmp_, result):
+    """Lista do que impede dizer 'bate com o desejado'."""
+    out = []
+    for k in ("mcp_not_selected_but_loaded", "plugins_not_selected_but_loaded", "skills_not_selected_but_listed"):
+        out += [f"{k}: {x}" for part in ("known", "unknown") for x in cmp_[k][part]]
+    out += [f"mcp_selected_missing: {x}" for x in cmp_["mcp_selected_missing"]]
+    out += [f"plugins_on_missing: {x}" for x in cmp_["plugins_on_missing"]]
+    out += [f"mcp_selected_not_connected: {n}={s}" for n, s in cmp_["mcp_selected_not_connected"].items()]
+    if result != "success":
+        out.append(f"sessão terminou com result={result}")
+    return out
+
+
 def verify(ctx, bench=False):
-    gen, _env, line = prepare_launch(ctx, float(os.environ.get("AMH_CAPS_TIMEOUT", "5")))
-    print(line)
+    try:
+        L = prepare_launch(ctx, float(os.environ.get("AMH_CAPS_TIMEOUT", "5")))
+    except (catalog.InventoryError, claude_adapter.AdapterError, model.ModelError) as e:
+        print(f"amh: não dá para verificar: {e}")
+        return 2
+    print(L["line"])
     binary = os.environ.get("AMH_CLAUDE_BIN", "claude")
-    cmd = [binary, *PROBE] if gen is None else claude_adapter.argv(gen[0], gen[1], PROBE, binary)
-    init, usage, result = probe(cmd, ctx.root, bench=bench)
+    cmd = [binary, *PROBE] if L["gen"] is None else claude_adapter.argv(L["gen"], L["mode"], PROBE, binary)
+    init, usage, result, diag = probe(cmd, ctx.root, bench=bench)
     if not init:
-        print(f"amh: a sessão não emitiu init (resultado={result}) — nada verificado")
+        print(json.dumps({"erro": "a sessão não emitiu init — nada verificado", "result": result, **diag},
+                         indent=2, ensure_ascii=False))
         return 1
+    # conectores do claude.ai: UNIÃO com o que já se sabia (um conector negado não aparece no init,
+    # e esquecê-lo faria a próxima sessão carregá-lo)
+    prev = _load(ctx.observed_path, {}) or {}
+    seen = {s["name"] for s in init.get("mcp_servers", []) if s.get("source") == "claudeai"}
+    known = {i["name"] for i in ctx.inventory}           # no estrito, os selecionados também chegam como dynamic
+    dynamic = {s["name"] for s in init.get("mcp_servers", []) if s.get("source") == "dynamic"} - known
     observed = {"at": repo.now_iso(), "claude_code_version": init.get("claude_code_version"),
-                "claudeai": sorted(s["name"] for s in init.get("mcp_servers", []) if s.get("source") == "claudeai")}
+                "claudeai": sorted(set(prev.get("claudeai", [])) | seen),
+                "dynamic": sorted(set(prev.get("dynamic", [])) | dynamic)}
     repo.atomic_write(ctx.observed_path, model.canonical(observed))
-    cfg, _doc, _meta = load_config(ctx, timeout=5)
-    if gen is None or not cfg:
+    hooks_note = ("hooks: rodaram por evento " + json.dumps(diag["hooks"], ensure_ascii=False)
+                  + " — o stream não diz qual comando, então hooks NÃO entram no 'bate com o desejado'")
+    if L["gen"] is None:
         print(json.dumps({"passthrough": True, "counts": compare({"effective": {
             "mcp": [], "mcp_denied": [], "skills_off": [], "skills": [], "plugins": {}}}, init)["counts"],
-            "usage": usage}, indent=2, ensure_ascii=False))
+            "result": result, "usage": usage, "diag": diag}, indent=2, ensure_ascii=False))
+        print(hooks_note)
         return 0
-    res = do_resolve(ctx, cfg)
-    cmp_ = compare(res, init, ctx.inventory)
-    leaks = [x for k in ("mcp_not_selected_but_loaded", "plugins_not_selected_but_loaded",
-                         "skills_not_selected_but_listed") for part in ("known", "unknown") for x in cmp_[k][part]]
-    report = {**{k: v for k, v in cmp_.items() if k != "mcp_status"}, "result": result, "usage": usage,
-              "at": observed["at"], "claude_code_version": observed["claude_code_version"],
-              "revision": cfg.get("revision"), "leaks": len(leaks)}
+    cmp_ = compare(L["res"], init, ctx.inventory)                 # a MESMA resolução que foi lançada
+    probs = problems(cmp_, result)
+    report = {**cmp_, "result": result, "usage": usage, "diag": {k: v for k, v in diag.items() if k != "hooks"},
+              "hooks_by_event": diag["hooks"], "at": observed["at"], "revision": L["cfg"].get("revision"),
+              "config_source": L["meta"].get("source"), "problems": probs, "leaks": len(probs)}
     print(json.dumps(report, indent=2, ensure_ascii=False))
+    print(hooks_note)
+    if not cmp_["builtin_list_known"]:
+        print(f"! lista de skills embutidas não conhecida para {cmp_['claude_code_version']}: skills sem"
+              " namespace fora do catálogo contam como desconhecidas")
     try:
         ctx.repo.publish_observed(f"{ctx.target}|{ctx.project}", report)   # o PWA mostra desejado x observado
-    except repo.OfflineError as e:
+    except (repo.OfflineError, OSError) as e:
         print(f"amh: observado não publicado ({e}); fica só o relatório acima")
-    print("OK: o observado bate com o desejado" if not leaks else f"DIVERGÊNCIA: {len(leaks)} item(ns) ativos indevidamente")
-    return 0 if not leaks else 1
+    print("OK: MCPs, plugins e skills observados batem com o desejado" if not probs
+          else f"DIVERGÊNCIA: {len(probs)} problema(s): " + "; ".join(probs[:8]))
+    return 0 if not probs else 1
 
 
 def parser():
@@ -487,7 +631,7 @@ def parser():
     p.add_argument("--description")
     pr = common(sub.add_parser("project"))
     pr.add_argument("action", choices=("list", "inspect", "set", "enable", "disable", "unset", "diff",
-                                       "approve", "rollback", "verify"))
+                                       "approve", "rollback", "revoke", "verify"))
     pr.add_argument("revision", nargs="?")
     pr.add_argument("--profiles")
     pr.add_argument("--mode", choices=model.MODES)
@@ -520,7 +664,8 @@ def main(argv=None):
     try:
         return {"capabilities": cmd_capabilities, "profiles": cmd_profiles, "project": cmd_project,
                 "resolve": cmd_resolve, "launch": cmd_launch}[a.cmd](a)
-    except (model.ModelError, repo.ConflictError, repo.OfflineError, claude_adapter.AdapterError) as e:
+    except (model.ModelError, repo.ConflictError, repo.OfflineError, claude_adapter.AdapterError,
+            catalog.InventoryError) as e:
         print(f"amh: {e}", file=sys.stderr)
         return 2
 

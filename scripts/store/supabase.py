@@ -376,6 +376,26 @@ class SupabaseStore:
     def update_config_item(self, item_id, fields):
         self.write(f"config_items?id=eq.{item_id}", fields)
 
+    def rejected_config_items(self, target, kinds):
+        """[{id, kind, name}] dos itens rejeitados para um alvo — sem files (leve: vai no início de
+        cada sessão lançada pelo amh)."""
+        q = urllib.parse.quote(target, safe="")
+        ids = [r["item_id"] for r in self.rest_all(
+            f"config_assignments?select=item_id&machine=eq.{q}&status=eq.rejected")]
+        out = []
+        for i in range(0, len(ids), 100):
+            out += self.rest(f"config_items?select=id,kind,name&kind=in.({','.join(kinds)})"
+                             f"&id=in.({','.join(ids[i:i + 100])})")
+        return out
+
+    def update_config_item_if(self, item_id, expect_hash, fields):
+        """Atualiza só se o hash ainda é o esperado (concorrência otimista). Devolve quantas linhas
+        mudaram: 0 = alguém salvou antes."""
+        path = f"config_items?id=eq.{item_id}&hash=eq.{urllib.parse.quote(expect_hash or '', safe='')}"
+        req = urllib.request.Request(f"{self.url}/rest/v1/{path}", data=json.dumps(fields).encode(), method="PATCH",
+                                     headers={**self.headers, "Prefer": "return=representation"})
+        return len(json.loads(urllib.request.urlopen(req, timeout=20).read() or b"[]"))
+
     def set_assignment(self, item_id, target, **fields):
         """Cria ou mescla a aprovação/instalação de um item para um alvo."""
         self.write("config_assignments?on_conflict=item_id,machine",

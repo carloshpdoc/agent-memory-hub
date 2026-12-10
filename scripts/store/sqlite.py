@@ -562,6 +562,20 @@ class SqliteStore:
     def update_config_item(self, item_id, fields):
         self._update("config_items", fields, "id = ?", (item_id,))
 
+    def rejected_config_items(self, target, kinds):
+        """[{id, kind, name}] dos itens rejeitados para um alvo (sem files)."""
+        kinds = list(kinds)
+        return self._q(f"select i.id, i.kind, i.name from config_items i join config_assignments a on a.item_id = i.id"
+                       f" where a.machine = ? and a.status = 'rejected' and i.kind in ({', '.join('?' * len(kinds))})",
+                       [target, *kinds])
+
+    def update_config_item_if(self, item_id, expect_hash, fields):
+        """Atualiza só se o hash ainda é o esperado; devolve quantas linhas mudaram (0 = conflito)."""
+        cols = self._cols("config_items", fields)
+        cur = self._conn().execute(f"update config_items set {', '.join(f'{c} = ?' for c in cols)} where id = ? and hash = ?",
+                                   [self._val(c, fields[c]) for c in cols] + [item_id, expect_hash])
+        return cur.rowcount
+
     def set_assignment(self, item_id, target, **fields):
         self._insert("config_assignments", {"item_id": item_id, "machine": target, **fields},
                      conflict=("item_id", "machine"))

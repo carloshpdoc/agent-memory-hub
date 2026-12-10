@@ -13,11 +13,15 @@ hybrid (default): ONE generated --settings file, layered on top of the user's se
 strict: --strict-mcp-config --mcp-config <mcp.json> with only the selected user/local/project
   servers (no plugin servers, no claude.ai connectors) + the same --settings.
 
-Generated files live in <gen>/<account>/<project>/<hash>/ (dirs 0700, files 0600), named by the
-hash of their content: a running session keeps its directory, a new config gets a new one, and
-nothing is ever overwritten. A directory whose files no longer match its manifest is set aside
-(.tampered-*) and regenerated. mcp.json (strict only) carries the server credentials copied from
-the local config, like ~/.claude.json itself; manifest.json never does.
+Generated files live in <gen>/<account>/<project>/<hash>/ (every level 0700, files 0600), named by
+the hash of their content: a running session keeps its directory, a new config gets a new one, and
+nothing is ever overwritten or renamed. Reuse requires every file to match what would be generated
+NOW (not the manifest on disk, which whoever edited the files could also edit); otherwise a fresh
+directory "<hash>.<timestamp>" is written next to it and the altered one is left for inspection.
+mcp.json (strict only) carries the server credentials copied from the local user/local-scope
+config, like ~/.claude.json itself; servers from a repository's .mcp.json are never copied
+(that would run a cloned repo's command without Claude Code's trust prompt). manifest.json
+never holds a credential.
 """
 import copy
 import hashlib
@@ -52,10 +56,16 @@ def digest_key(home):
     path = os.path.join(home, ".digest-key")
     try:
         with open(path, encoding="utf-8") as f:
-            return bytes.fromhex(f.read().strip())
-    except (OSError, ValueError):
-        pass
-    os.makedirs(home, mode=0o700, exist_ok=True)
+            key = bytes.fromhex(f.read().strip())
+    except FileNotFoundError:
+        key = None
+    except (OSError, ValueError) as e:
+        raise AdapterError(f"{path} ilegível ({type(e).__name__}); confira ou remova o arquivo à mão") from e
+    if key is not None:
+        if len(key) != 32:
+            raise AdapterError(f"{path} não tem 32 bytes; confira ou remova o arquivo à mão")
+        return key
+    _private_dirs(home)
     key = os.urandom(32)
     fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
     with os.fdopen(fd, "w") as f:
@@ -90,8 +100,11 @@ def build(resolution, inventory, optional_hooks=None, local_mcp=None, key=b""):
         for cid, it in sorted(items.items()):
             if it["kind"] != "mcp" or it["name"] not in eff["mcp"]:
                 continue
-            if it["source"] not in ("user", "local", "project"):
-                warnings.append(f"{it['name']}: modo estrito não carrega servidores de {it['source']}")
+            if it["source"] not in ("user", "local"):
+                why = ("servidor do .mcp.json do repositório: no estrito ele rodaria sem o prompt de confiança;"
+                       " use o modo híbrido ou adicione com `claude mcp add --scope local`") \
+                    if it["source"] == "project" else f"modo estrito não carrega servidores de {it['source']}"
+                warnings.append(f"{it['name']}: {why}")
                 continue
             cfg = copy.deepcopy((local_mcp or (lambda n, s: None))(it["name"], it["source"]))
             if not isinstance(cfg, dict):
@@ -107,7 +120,7 @@ def build(resolution, inventory, optional_hooks=None, local_mcp=None, key=b""):
             mcp["mcpServers"][it["name"]] = cfg
         secret_digest = _sha("\n".join(sorted(secrets)))[:16] if secrets else ""
     return {"settings": settings, "mcp": mcp, "warnings": warnings, "secret_digest": secret_digest,
-            "mode": mode}
+            "mode": mode, "key": key}
 
 
 def _redacted(mcp):
@@ -121,9 +134,14 @@ def _redacted(mcp):
 
 
 def content_hash(built):
-    """Hash do que define a sessão. Segredos entram só como digest: trocar a chave gera outro dir."""
-    return _sha(model.canonical({"settings": built["settings"], "mcp": _redacted(built["mcp"]),
-                                 "secrets": built["secret_digest"], "mode": built["mode"]}))[:16]
+    """Hash do que define a sessão. Segredos entram só como digest; no modo estrito o hash todo é
+    HMAC com a chave local (um segredo fora de env/headers — args, url — não vira nome adivinhável)."""
+    body = model.canonical({"settings": built["settings"], "mcp": _redacted(built["mcp"]),
+                            "secrets": built["secret_digest"], "mode": built["mode"]})
+    if built.get("mcp") is not None:
+        body = model.canonical({"keyed": hmac.new(built.get("key") or b"", model.canonical(built["mcp"]).encode(),
+                                                  hashlib.sha256).hexdigest(), "rest": body})
+    return _sha(body)[:16]
 
 
 def _files(built):
@@ -133,18 +151,39 @@ def _files(built):
     return out
 
 
-def verify_dir(path):
-    """True se cada arquivo listado no manifest bate com o hash registrado."""
+def verify_dir(path, expected=None):
+    """True se os arquivos batem. Com `expected` ({nome: conteúdo}), compara com o que seria gerado
+    agora — a única checagem que quem editou os arquivos não consegue forjar. Sem ele, confere contra
+    o manifest (detecta só corrupção)."""
     try:
-        with open(os.path.join(path, "manifest.json"), encoding="utf-8") as f:
-            man = json.load(f)
-        for name, h in man["files"].items():
+        if expected is not None:
+            want = {n: _sha(t) for n, t in expected.items()}
+        else:
+            with open(os.path.join(path, "manifest.json"), encoding="utf-8") as f:
+                want = json.load(f)["files"]
+        have = {n for n in os.listdir(path) if n != "manifest.json"}
+        if have != set(want):
+            return False
+        for name, h in want.items():
             with open(os.path.join(path, name), encoding="utf-8") as f:
                 if _sha(f.read()) != h:
                     return False
         return True
     except (OSError, ValueError, KeyError):
         return False
+
+
+def _private_dirs(path):
+    """Cria cada nível que faltar com 0700 (makedirs aplica o modo só ao último)."""
+    parts = []
+    while path and not os.path.isdir(path):
+        parts.append(path)
+        path = os.path.dirname(path)
+    for d in reversed(parts):
+        try:
+            os.mkdir(d, 0o700)
+        except FileExistsError:
+            pass
 
 
 def generate(built, project, account, meta, root=None, now=None):
@@ -163,13 +202,14 @@ def generate(built, project, account, meta, root=None, now=None):
                            "mcpServers": len((built["mcp"] or {}).get("mcpServers", {})),
                            "optional_hooks": sum(len(v) for v in built["settings"].get("hooks", {}).values())},
                 **{k: meta.get(k) for k in ("target", "revision", "config_source", "stale") if k in meta}}
-    os.makedirs(pdir, mode=0o700, exist_ok=True)
+    _private_dirs(pdir)
     if os.path.isdir(final):
-        if verify_dir(final):
-            _pointer(pdir, h)
+        if verify_dir(final, files):
             return final, _read_manifest(final), True
-        stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S")
-        os.rename(final, f"{final}.tampered-{stamp}")   # nunca apaga: guarda para auditoria
+        # alterado depois de gerado: não renomeia (pode estar em uso), escreve um novo ao lado
+        final = f"{final}.{datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%S%f')}"
+        manifest["warnings"] = manifest["warnings"] + [f"{h}: conteúdo alterado no disco; gerado de novo em"
+                                                       f" {os.path.basename(final)}"]
     tmp = tempfile.mkdtemp(dir=pdir, prefix=".tmp-")
     try:
         for name, text in {**files, "manifest.json": json.dumps(manifest, indent=2, sort_keys=True) + "\n"}.items():
@@ -181,34 +221,30 @@ def generate(built, project, account, meta, root=None, now=None):
         try:
             os.rename(tmp, final)
         except OSError:
-            # outra sessão gerou o mesmo hash ao mesmo tempo: usa o dela se íntegro
-            if not verify_dir(final):
+            # outra sessão gerou o mesmo conteúdo ao mesmo tempo: usa o dela se bate com o esperado
+            if not verify_dir(final, files):
                 raise
-            for n in os.listdir(tmp):
-                os.unlink(os.path.join(tmp, n))
-            os.rmdir(tmp)
-            _pointer(pdir, h)
+            _discard(tmp)
             return final, _read_manifest(final), True
     except BaseException:
-        if os.path.isdir(tmp):
-            for n in os.listdir(tmp):
-                os.unlink(os.path.join(tmp, n))
-            os.rmdir(tmp)
+        _discard(tmp)
         raise
-    _pointer(pdir, h)
+    if not verify_dir(final, files):      # lê de volta: escrito é o que foi pedido
+        raise AdapterError(f"{final}: o que foi gravado não confere com o gerado")
     return final, manifest, False
+
+
+def _discard(tmp):
+    """Remove SÓ o diretório temporário que esta chamada criou (nunca um dir de config em uso)."""
+    if os.path.isdir(tmp) and os.path.basename(tmp).startswith(".tmp-"):
+        for n in os.listdir(tmp):
+            os.unlink(os.path.join(tmp, n))
+        os.rmdir(tmp)
 
 
 def _read_manifest(path):
     with open(os.path.join(path, "manifest.json"), encoding="utf-8") as f:
         return json.load(f)
-
-
-def _pointer(pdir, h):
-    fd, tmp = tempfile.mkstemp(dir=pdir, prefix=".cur-")
-    with os.fdopen(fd, "w") as f:
-        f.write(h + "\n")
-    os.replace(tmp, os.path.join(pdir, "current"))
 
 
 def argv(gen_dir, mode, user_args, binary="claude"):

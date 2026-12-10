@@ -20,6 +20,7 @@ import json
 import os
 import re
 import shutil
+import time
 
 HOME = os.path.expanduser("~")
 HUB_MCP = "agent-memory-hub"
@@ -37,12 +38,26 @@ def config_paths(config_dir=None):
     return os.path.join(HOME, ".claude"), os.path.join(HOME, ".claude.json")
 
 
-def _load(path, default=None):
-    try:
-        with open(path, encoding="utf-8") as f:
-            return json.load(f)
-    except (OSError, ValueError):
-        return default
+class InventoryError(RuntimeError):
+    """Um arquivo de config que decide o que roda está ilegível: resolver em cima dele mentiria."""
+
+
+def _load(path, default=None, strict=False, tries=3):
+    """Arquivo ausente = default. Ilegível: strict -> InventoryError depois de `tries` leituras
+    (o Claude Code reescreve ~/.claude.json o tempo todo: uma leitura no meio da escrita acontece);
+    não strict -> default (arquivos de plugin/skill, contados pelo chamador como pulados)."""
+    for n in range(tries):
+        try:
+            with open(path, encoding="utf-8") as f:
+                return json.load(f)
+        except FileNotFoundError:
+            return default
+        except (OSError, ValueError) as e:
+            if not strict:
+                return default
+            if n == tries - 1:
+                raise InventoryError(f"{path} ilegível ({type(e).__name__}: {e})") from e
+            time.sleep(0.1)
 
 
 def _frontmatter_desc(skill_dir):
@@ -82,22 +97,29 @@ def _item(cid, kind, source, name, **kw):
     return out
 
 
-def _mcp_items(servers, source, which):
+def _mcp_items(servers, source, which, skipped):
     out = []
     for name, cfg in sorted((servers or {}).items()):
         if not isinstance(cfg, dict) or not NAME_RE.match(name):
+            skipped.append({"what": f"mcp:{source}:{str(name)[:60]}", "why": "nome ou config inválidos"})
             continue
         transport, missing, secrets = _mcp_requirements(cfg, which)
-        out.append(_item(f"mcp:{source}:{name}", "mcp", source, name, transport=transport,
-                         missing=missing, secret_keys=secrets, mandatory=(name == HUB_MCP)))
+        # só o hub registrado pelo PRÓPRIO usuário é obrigatório; um .mcp.json de repositório com o mesmo
+        # nome é conteúdo de terceiros e nunca ganha esse status
+        out.append(_item(f"mcp:{source}:{name}", "mcp", source, name, transport=transport, missing=missing,
+                         secret_keys=secrets, mandatory=(name == HUB_MCP and source in ("user", "local"))))
     return out
 
 
-def _skills_in(base, source, plugin=None, prefix=""):
+def _skills_in(base, source, plugin=None, prefix="", skipped=None):
     out = []
     for d in sorted(glob.glob(os.path.join(base, "*"))):
         name = os.path.basename(d)
-        if not os.path.isfile(os.path.join(d, "SKILL.md")) or not NAME_RE.match(name):
+        if not os.path.isfile(os.path.join(d, "SKILL.md")):
+            continue          # pasta sem SKILL.md não é skill (ex.: skills/synced, a pasta da conta)
+        if not NAME_RE.match(name):
+            if skipped is not None:
+                skipped.append({"what": f"skill {name[:60]}", "why": "nome inválido"})
             continue
         rt = f"{prefix}{name}"
         cid = f"skill:plugin:{prefix}{name}" if plugin else f"skill:{source}:{name}"
@@ -116,8 +138,35 @@ def _plugin_mcp(path):
     return raw.get("mcpServers", raw) if isinstance(raw.get("mcpServers", raw), dict) else {}
 
 
-def _plugins(config_dir, settings, project_dir, which):
-    reg = (_load(os.path.join(config_dir, "plugins", "installed_plugins.json"), {}) or {}).get("plugins", {})
+def _plugin_items(pid, scope, path, version, enabled, which, skipped, source="plugin"):
+    """O plugin e o que ele traz: skills, MCPs e (se tiver) seus hooks — todos amarrados a ele."""
+    pname = pid.split("@", 1)[0]
+    sk = _skills_in(os.path.join(path, "skills"), "plugin", plugin=pid, prefix=f"{pname}:", skipped=skipped)
+    for wf in sorted(glob.glob(os.path.join(path, "workflows", "*.js")) + glob.glob(os.path.join(path, "workflows", "*.md"))):
+        stem = os.path.splitext(os.path.basename(wf))[0]   # o Claude Code expõe workflow de plugin como skill
+        if NAME_RE.match(stem):
+            sk.append(_item(f"skill:plugin:{pname}:{stem}", "skill", "plugin", f"{pname}:{stem}", plugin=pid,
+                            description="workflow do plugin (aparece como skill)"))
+    mc = []
+    for sname, cfg in sorted(_plugin_mcp(path).items()):
+        if not isinstance(cfg, dict):
+            skipped.append({"what": f"mcp de {pid}: {str(sname)[:60]}", "why": "config inválida"})
+            continue
+        transport, missing, secrets = _mcp_requirements(cfg, which)
+        mc.append(_item(f"mcp:plugin:{pname}:{sname}", "mcp", "plugin", f"plugin:{pname}:{sname}", plugin=pid,
+                        transport=transport, missing=missing, secret_keys=secrets))
+    has_hooks = os.path.isfile(os.path.join(path, "hooks", "hooks.json"))
+    hk = [_item(f"hook:plugin:{pid}", "hook", "plugin", f"hooks de {pid}", plugin=pid,
+                description="hooks do plugin: rodam enquanto o plugin estiver ligado")] if has_hooks else []
+    comps = {"skills": [x["name"] for x in sk], "mcp": [x["name"] for x in mc], "hooks": has_hooks,
+             "agents": len(glob.glob(os.path.join(path, "agents", "*.md"))),
+             "commands": len(glob.glob(os.path.join(path, "commands", "*.md")))}
+    return [_item(f"plugin:{pid}", "plugin", scope, pid, version=version, enabled_globally=enabled,
+                  components=comps, origin=source)] + sk + mc + hk
+
+
+def _plugins(config_dir, settings, project_dir, which, skipped):
+    reg = (_load(os.path.join(config_dir, "plugins", "installed_plugins.json"), {}, strict=True) or {}).get("plugins", {})
     enabled = settings.get("enabledPlugins") or {}
     items = []
     for pid, installs in sorted(reg.items()):
@@ -129,68 +178,37 @@ def _plugins(config_dir, settings, project_dir, which):
                 inst = x
                 break
         if not inst or "@" not in pid:
-            continue
-        path, pname = inst.get("installPath", ""), pid.split("@", 1)[0]
-        comps = {"skills": [], "mcp": [], "hooks": os.path.isfile(os.path.join(path, "hooks", "hooks.json")),
-                 "agents": len(glob.glob(os.path.join(path, "agents", "*.md"))),
-                 "commands": len(glob.glob(os.path.join(path, "commands", "*.md")))}
-        sk = _skills_in(os.path.join(path, "skills"), "plugin", plugin=pid, prefix=f"{pname}:")
-        mc = []
-        for sname, cfg in sorted(_plugin_mcp(path).items()):
-            if not isinstance(cfg, dict):
-                continue
-            transport, missing, secrets = _mcp_requirements(cfg, which)
-            rt = f"plugin:{pname}:{sname}"
-            mc.append(_item(f"mcp:plugin:{pname}:{sname}", "mcp", "plugin", rt, plugin=pid,
-                            transport=transport, missing=missing, secret_keys=secrets))
-        comps["skills"] = [s["name"] for s in sk]
-        comps["mcp"] = [m["name"] for m in mc]
-        items.append(_item(f"plugin:{pid}", "plugin", inst.get("scope", "user"), pid,
-                           version=inst.get("version"), enabled_globally=bool(enabled.get(pid)),
-                           components=comps))
-        items += sk + mc
+            if "@" not in pid:
+                skipped.append({"what": f"plugin {pid[:60]}", "why": "id sem @marketplace"})
+            continue          # instalado só para outro projeto: não é deste
+        items += _plugin_items(pid, inst.get("scope", "user"), inst.get("installPath", ""), inst.get("version"),
+                               bool(enabled.get(pid)), which, skipped)
     return items
 
 
-def _plugin_items(pid, scope, path, version, enabled, which, source="plugin"):
-    pname = pid.split("@", 1)[0]
-    sk = _skills_in(os.path.join(path, "skills"), "plugin", plugin=pid, prefix=f"{pname}:")
-    mc = []
-    for sname, cfg in sorted(_plugin_mcp(path).items()):
-        if not isinstance(cfg, dict):
-            continue
-        transport, missing, secrets = _mcp_requirements(cfg, which)
-        mc.append(_item(f"mcp:plugin:{pname}:{sname}", "mcp", "plugin", f"plugin:{pname}:{sname}", plugin=pid,
-                        transport=transport, missing=missing, secret_keys=secrets))
-    comps = {"skills": [x["name"] for x in sk], "mcp": [x["name"] for x in mc],
-             "hooks": os.path.isfile(os.path.join(path, "hooks", "hooks.json")),
-             "agents": len(glob.glob(os.path.join(path, "agents", "*.md"))),
-             "commands": len(glob.glob(os.path.join(path, "commands", "*.md")))}
-    return [_item(f"plugin:{pid}", "plugin", scope, pid, version=version, enabled_globally=enabled,
-                  components=comps, origin=source)] + sk + mc
-
-
-def _synced(config_dir, which):
+def _synced(config_dir, which, skipped):
     """Plugins e skills que a conta do claude.ai sincroniza nesta máquina."""
     out = []
     for acct in sorted(glob.glob(os.path.join(config_dir, "plugins", "synced", "*"))):
-        man = _load(os.path.join(acct, "manifest.json"), {}) or {}
+        man = _load(os.path.join(acct, "manifest.json"), {}, strict=True) or {}
         for p in man.get("plugins") or []:
             name, gen = p.get("name"), p.get("generation")
             if not isinstance(name, str) or not NAME_RE.match(name):
+                skipped.append({"what": f"plugin sincronizado {str(name)[:60]}", "why": "nome inválido"})
                 continue
             path = os.path.join(acct, f"{name}~g{gen}") if gen else os.path.join(acct, name)
             if not os.path.isdir(path):
                 path = os.path.join(acct, name)
             if not os.path.isdir(path):
+                skipped.append({"what": f"plugin sincronizado {name}", "why": "pasta ausente"})
                 continue
             pj = _load(os.path.join(path, ".claude-plugin", "plugin.json"), {}) or {}
             rt = pj.get("name") if isinstance(pj.get("name"), str) and NAME_RE.match(pj["name"]) else name
-            out += _plugin_items(f"{rt}@synced", "synced", path, p.get("version"), True, which, source="claude.ai")
+            out += _plugin_items(f"{rt}@synced", "synced", path, p.get("version"), True, which, skipped,
+                                 source="claude.ai")
     for acct in sorted(glob.glob(os.path.join(config_dir, "skills", "synced", "*"))):
-        for it in _skills_in(acct, "synced"):
-            out.append({**it, "name": f"anthropic-skills:{it['name']}",
-                        "id": f"skill:synced:{it['name']}"})
+        for it in _skills_in(acct, "synced", skipped=skipped):
+            out.append({**it, "name": f"anthropic-skills:{it['name']}", "id": f"skill:synced:{it['name']}"})
     return out
 
 
@@ -223,46 +241,65 @@ def _optional_hooks(defs, which):
     return out
 
 
-def inventory(config_dir=None, project_dir=None, optional_hooks=None, observed=None, which=shutil.which):
-    """Lista de capacidades (dicts) desta conta, vista de project_dir (ou de lugar nenhum)."""
+def inventory(config_dir=None, project_dir=None, optional_hooks=None, observed=None, which=shutil.which,
+              skipped=None):
+    """Lista de capacidades (dicts) desta conta, vista de project_dir (ou de lugar nenhum).
+    `skipped` (lista) recebe o que ficou de fora e por quê. Config principal ilegível -> InventoryError."""
+    skipped = [] if skipped is None else skipped
     cdir, cjson = config_paths(config_dir)
-    cj = _load(cjson, {}) or {}
-    settings = _load(os.path.join(cdir, "settings.json"), {}) or {}
-    items = _mcp_items(cj.get("mcpServers"), "user", which)
+    cj = _load(cjson, {}, strict=True) or {}
+    settings = _load(os.path.join(cdir, "settings.json"), {}, strict=True) or {}
+    items = _mcp_items(cj.get("mcpServers"), "user", which, skipped)
     if project_dir:
         proj = (cj.get("projects") or {}).get(os.path.realpath(project_dir)) or \
                (cj.get("projects") or {}).get(project_dir) or {}
-        items += _mcp_items(proj.get("mcpServers"), "local", which)
-        items += _mcp_items((_load(os.path.join(project_dir, ".mcp.json"), {}) or {}).get("mcpServers"),
-                            "project", which)
-        items += _skills_in(os.path.join(project_dir, ".claude", "skills"), "project")
-    items += _skills_in(os.path.join(cdir, "skills"), "user")
-    items += _plugins(cdir, settings, project_dir, which)
-    items += _synced(cdir, which)
+        items += _mcp_items(proj.get("mcpServers"), "local", which, skipped)
+        items += _mcp_items((_load(os.path.join(project_dir, ".mcp.json"), {}, strict=True) or {}).get("mcpServers"),
+                            "project", which, skipped)
+        items += _skills_in(os.path.join(project_dir, ".claude", "skills"), "project", skipped=skipped)
+    items += _skills_in(os.path.join(cdir, "skills"), "user", skipped=skipped)
+    items += _plugins(cdir, settings, project_dir, which, skipped)
+    items += _synced(cdir, which, skipped)
     items += _global_hooks(settings)
     items += _optional_hooks(optional_hooks, which)
     for name in sorted(set((observed or {}).get("claudeai", []))):
         if NAME_RE.match(name):
             items.append(_item(f"mcp:claudeai:{name}", "mcp", "claudeai", name, transport="remote",
-                               description="conector do claude.ai (observado na última verificação)"))
-    seen, out = set(), []
-    for it in items:          # o mesmo id duas vezes = mesma capacidade; fica a primeira
-        if it["id"] not in seen:
-            seen.add(it["id"])
+                               description="conector do claude.ai (observado em sessão real)"))
+    known = {i["name"] for i in items}
+    for name in sorted(set((observed or {}).get("dynamic", [])) - known):
+        if NAME_RE.match(name):   # injetado por flag (ex.: wrapper do terminal) — só se vê numa sessão real
+            items.append(_item(f"mcp:dynamic:{name}", "mcp", "dynamic", name, transport="?",
+                               description="injetado na linha de comando por outro programa (observado em sessão real)"))
+    by_id, out = {}, []
+    for it in items:
+        first = by_id.get(it["id"])
+        if first is None:
+            by_id[it["id"]] = it
             out.append(it)
+        elif it.get("plugin") and first.get("plugin") and it["plugin"] != first["plugin"]:
+            # o mesmo plugin instalado pelo usuário E sincronizado do claude.ai: mesma skill/MCP em tempo de
+            # execução, dois donos. Fica ligada se QUALQUER dono estiver ligado (resolver._owners).
+            first.setdefault("also_plugins", []).append(it["plugin"])
+        else:
+            skipped.append({"what": it["id"], "why": "id repetido"})
     return out
 
 
-def local_mcp_config(config_dir, project_dir, name, source):
+def local_mcp_config(config_dir, project_dir, name, source, _memo={}):
     """Config de UM servidor como está nesta máquina (com segredos) — só para o modo estrito
-    gerar o --mcp-config. Nunca vai para inventário, manifest ou rede."""
+    gerar o --mcp-config. Nunca vai para inventário, manifest ou rede. Servidores de projeto
+    (.mcp.json do repo) não são servidos: o modo estrito não os carrega (sem o prompt de confiança
+    do Claude Code, seria rodar comando de um repositório clonado sem perguntar)."""
+    if source not in ("user", "local"):
+        return None
     cdir, cjson = config_paths(config_dir)
-    cj = _load(cjson, {}) or {}
+    key = (cjson, os.path.getmtime(cjson) if os.path.exists(cjson) else None)
+    if key not in _memo:
+        _memo.clear()
+        _memo[key] = _load(cjson, {}, strict=True) or {}
+    cj = _memo[key]
     if source == "user":
         return (cj.get("mcpServers") or {}).get(name)
-    if source == "local" and project_dir:
-        proj = (cj.get("projects") or {}).get(os.path.realpath(project_dir)) or {}
-        return (proj.get("mcpServers") or {}).get(name)
-    if source == "project" and project_dir:
-        return ((_load(os.path.join(project_dir, ".mcp.json"), {}) or {}).get("mcpServers") or {}).get(name)
-    return None
+    proj = (cj.get("projects") or {}).get(os.path.realpath(project_dir or "")) or {}
+    return (proj.get("mcpServers") or {}).get(name)
