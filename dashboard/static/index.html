@@ -12,6 +12,7 @@
   <meta name="apple-mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-title" content="Memory Hub">
   <link rel="stylesheet" href="style.css?v=1">
+  <link rel="stylesheet" href="capabilities.css?v=1">
 </head>
 <body>
   <div id="login" class="login" hidden>
@@ -34,6 +35,7 @@
         <button role="tab" data-tab="sync">Sincronização</button>
         <button role="tab" data-tab="procedures">Procedimentos</button>
         <button role="tab" data-tab="recall">Recall</button>
+        <button role="tab" data-tab="caps">Capacidades</button>
       </nav>
       <button id="refresh" class="ghost" title="Atualizar">↻</button>
     </header>
@@ -52,6 +54,7 @@
       <section id="tab-sync" class="tab" hidden></section>
       <section id="tab-procedures" class="tab" hidden></section>
       <section id="tab-recall" class="tab" hidden></section>
+      <section id="tab-caps" class="tab" hidden></section>
     </main>
   </div>
 
@@ -64,5 +67,6 @@
   </dialog>
 
   <script src="app.js?v=1"></script>
+  <script src="capabilities.js?v=1"></script>
 </body>
 </html>

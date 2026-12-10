@@ -1,0 +1,186 @@
+"""
+Agent Capabilities — documents (pure, no I/O).
+
+A capability id is "<kind>:<source>:<name>", e.g. mcp:user:godot, mcp:plugin:firebase:firebase,
+skill:user:handoff, skill:plugin:frontend-design:frontend-design, plugin:x@market,
+hook:optional:swift-lint, hook:global:<event>:<sha8>. Profiles and project selections are lists
+of ids or fnmatch patterns over ids ("skill:*:swift-*").
+
+Project document (config_items kind "cap-project", name "<project>@<account>"):
+  {"schema": 1, "project": ..., "account": ..., "name": ...,
+   "draft":    {"mode", "profiles", "enable", "disable"},
+   "approved": {"mode", "profiles", "enable", "disable", "revision", "approved_at"} | None,
+   "revisions": [{"revision", "approved_at", "config"}]}       (last MAX_REVISIONS)
+Only "approved" is ever resolved. A draft never reaches an agent until a person approves it.
+"""
+import copy
+import fnmatch
+import json
+import re
+
+SCHEMA = 1
+MODES = ("hybrid", "strict")
+MAX_REVISIONS = 20
+MAX_PATTERNS = 500
+CONFIG_KEYS = ("mode", "profiles", "enable", "disable")
+PATTERN_RE = re.compile(r"^[A-Za-z0-9*?\[\]@:._/ -]{1,200}$")
+PROFILE_RE = re.compile(r"^[a-z0-9][a-z0-9._-]{0,63}$")
+
+# Perfis de partida. Genéricos de propósito: o usuário cria os próprios (cap-profile).
+BUILTIN_PROFILES = {
+    "base": {"description": "Memória do hub; o mínimo para qualquer projeto.",
+             "include": ["mcp:*:agent-memory-hub"]},
+    "mobile-core": {"description": "Apple/iOS: build, Swift e SwiftUI.",
+                    "include": ["mcp:*:xcodebuild*", "mcp:*:XcodeBuildMCP*", "skill:*:swift*", "skill:*:ios-*",
+                                "skill:*:*swiftui*", "skill:*:xcode*", "plugin:ios-swift-skills@*",
+                                "skill:plugin:ios-swift-skills:*"]},
+    "web": {"description": "Frontend e browser.",
+            "include": ["plugin:frontend-design@*", "skill:plugin:frontend-design:*", "mcp:*:*playwright*",
+                        "mcp:*:browser*"]},
+    "database": {"description": "Postgres/Supabase/Mongo.",
+                 "include": ["mcp:*:supabase*", "mcp:*:*mongodb*", "skill:plugin:supabase:*", "plugin:supabase@*"]},
+    "analytics": {"description": "Analytics e BI.",
+                  "include": ["mcp:*:analytics*", "mcp:*:bigquery*"]},
+    "design": {"description": "Design e diagramas.",
+               "include": ["mcp:*:excalidraw*", "mcp:*:*figma*", "plugin:figma@*", "skill:plugin:figma:*"]},
+    "games": {"description": "Godot/Blender/engines.",
+              "include": ["mcp:*:godot*", "mcp:*:*blender*", "plugin:gamedev@*", "skill:plugin:gamedev:*"]},
+    "media": {"description": "Vídeo e áudio.",
+              "include": ["mcp:*:video-review*", "mcp:*:obs*"]},
+    "maker": {"description": "Impressão 3D/OpenSCAD.",
+              "include": ["mcp:*:openscad*"]},
+    "learning": {"description": "Estudo; as skills do próprio repo já vêm por projeto.",
+                 "include": ["skill:project:*"]},
+    "infrastructure": {"description": "AWS/Terraform.",
+                       "include": ["plugin:aws-*@*", "plugin:terraform@*", "mcp:plugin:aws-*", "mcp:plugin:terraform:*"]},
+}
+
+
+class ModelError(ValueError):
+    """Documento ou alteração inválida — a mensagem diz o quê."""
+
+
+def canonical(obj):
+    """JSON canônico: mesma entrada, mesmos bytes (hash e diff determinísticos)."""
+    return json.dumps(obj, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
+
+
+def empty_config():
+    return {"mode": "hybrid", "profiles": [], "enable": [], "disable": []}
+
+
+def validate_config(cfg):
+    if not isinstance(cfg, dict):
+        raise ModelError("config deve ser um objeto")
+    extra = set(cfg) - set(CONFIG_KEYS) - {"revision", "approved_at"}
+    if extra:
+        raise ModelError(f"chaves desconhecidas: {sorted(extra)}")
+    if cfg.get("mode", "hybrid") not in MODES:
+        raise ModelError(f"mode deve ser um de {MODES}")
+    for key in ("profiles", "enable", "disable"):
+        vals = cfg.get(key, [])
+        if not isinstance(vals, list) or len(vals) > MAX_PATTERNS:
+            raise ModelError(f"{key} deve ser uma lista (até {MAX_PATTERNS})")
+        rx = PROFILE_RE if key == "profiles" else PATTERN_RE
+        bad = [v for v in vals if not isinstance(v, str) or not rx.match(v)]
+        if bad:
+            raise ModelError(f"{key}: valores inválidos {bad[:3]}")
+    return {"mode": cfg.get("mode", "hybrid"), "profiles": sorted(set(cfg.get("profiles", []))),
+            "enable": sorted(set(cfg.get("enable", []))), "disable": sorted(set(cfg.get("disable", [])))}
+
+
+def validate_profile(name, prof):
+    if not PROFILE_RE.match(name or ""):
+        raise ModelError(f"nome de perfil inválido: {name!r}")
+    if not isinstance(prof, dict):
+        raise ModelError("perfil deve ser um objeto")
+    out = {"description": str(prof.get("description", ""))[:300]}
+    for key in ("include", "exclude"):
+        vals = prof.get(key) or []          # ausente ou null (corpo JSON do PWA) = lista vazia
+        if not isinstance(vals, list) or len(vals) > MAX_PATTERNS or \
+                any(not isinstance(v, str) or not PATTERN_RE.match(v) for v in vals):
+            raise ModelError(f"perfil {name}: {key} inválido")
+        out[key] = sorted(set(vals))
+    return out
+
+
+def new_project(project, account, name=None):
+    return {"schema": SCHEMA, "project": project, "account": account, "name": name or project,
+            "draft": empty_config(), "approved": None, "revisions": []}
+
+
+def validate_doc(doc):
+    if not isinstance(doc, dict) or doc.get("schema") != SCHEMA:
+        raise ModelError("documento de projeto com schema desconhecido")
+    for k in ("project", "account"):
+        if not isinstance(doc.get(k), str) or not doc[k]:
+            raise ModelError(f"documento sem {k}")
+    validate_config(doc.get("draft") or {})
+    if doc.get("approved") is not None:
+        validate_config(doc["approved"])
+    return doc
+
+
+def set_draft(doc, change):
+    """Mescla `change` no rascunho. enable/disable de um mesmo id se anulam (o último vence)."""
+    out = copy.deepcopy(doc)
+    draft = dict(out.get("draft") or empty_config())
+    for key in ("mode", "profiles"):
+        if key in change:
+            draft[key] = change[key]
+    for key, other in (("enable", "disable"), ("disable", "enable")):
+        for v in change.get(key, []):
+            draft[other] = [x for x in draft.get(other, []) if x != v]
+            draft[key] = list(draft.get(key, [])) + [v]
+    for key in ("unset",):
+        for v in change.get(key, []):
+            draft["enable"] = [x for x in draft.get("enable", []) if x != v]
+            draft["disable"] = [x for x in draft.get("disable", []) if x != v]
+    out["draft"] = validate_config(draft)
+    return out
+
+
+def approve(doc, now_iso):
+    """O rascunho vira a configuração aprovada, numa revisão nova. Intenção explícita da pessoa."""
+    out = copy.deepcopy(doc)
+    cfg = validate_config(out.get("draft") or empty_config())
+    rev = (out["approved"] or {}).get("revision", 0) + 1
+    out["approved"] = {**cfg, "revision": rev, "approved_at": now_iso}
+    out["revisions"] = (out.get("revisions") or [])[-(MAX_REVISIONS - 1):] + [
+        {"revision": rev, "approved_at": now_iso, "config": cfg}]
+    return out
+
+
+def rollback(doc, revision, now_iso):
+    """Volta a uma revisão anterior criando uma revisão NOVA (o histórico nunca é reescrito)."""
+    hit = next((r for r in doc.get("revisions") or [] if r.get("revision") == revision), None)
+    if not hit:
+        raise ModelError(f"revisão {revision} não está no histórico")
+    staged = copy.deepcopy(doc)
+    staged["draft"] = validate_config(hit["config"])
+    return approve(staged, now_iso)
+
+
+def diff(old, new):
+    """{campo: {"added": [...], "removed": [...]}} + mudança de modo, entre duas configs."""
+    old, new = old or empty_config(), new or empty_config()
+    out = {}
+    for key in ("profiles", "enable", "disable"):
+        a, b = set(old.get(key, [])), set(new.get(key, []))
+        if a != b:
+            out[key] = {"added": sorted(b - a), "removed": sorted(a - b)}
+    if old.get("mode", "hybrid") != new.get("mode", "hybrid"):
+        out["mode"] = {"from": old.get("mode", "hybrid"), "to": new.get("mode", "hybrid")}
+    return out
+
+
+def matches(cap_id, patterns):
+    """Primeiro padrão que casa com o id (para explicar a decisão), ou None."""
+    for p in patterns:
+        if p == cap_id or fnmatch.fnmatchcase(cap_id, p):
+            return p
+    return None
+
+
+def item_name(project, account):
+    return f"{project}@{account}"

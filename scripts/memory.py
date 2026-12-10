@@ -695,6 +695,13 @@ HELP_SECTIONS = (
         ("extract", "[--embed]", "extrai facts só das sessões novas (incremental) — o comando do dia a dia"),
         ("reprocess", "[how-to|all] [--embed]", "reseta e re-extrai TUDO (pesado; só pra troca de modelo)"),
     )),
+    ("capacidades por projeto (funciona offline)", (
+        ("capabilities", "list|inspect <id>|publish", "o que esta máquina/conta tem: MCPs, skills, hooks, plugins (sem iniciar nada)"),
+        ("profiles", "list|inspect <p>|create <p> --include …", "perfis composáveis (base, mobile-core, web, …)"),
+        ("project", "inspect|set|enable|disable|diff|approve|rollback|verify", "o que cada projeto recebe; só o aprovado vale"),
+        ("resolve", "[--json] [--draft]", "configuração efetiva deste projeto, com o motivo de cada decisão (não grava nada)"),
+        ("launch", "claude [args…]", "inicia o agente só com o que o projeto selecionou (--resume etc. passam intactos)"),
+    )),
 )
 
 # jobs que não são subcomandos (rodam direto, feitos pra cron) — listados no help
@@ -738,6 +745,11 @@ COMMANDS = {"stats": cmd_stats, "recent": cmd_recent, "search": cmd_search, "ask
             "extract": cmd_extract, "reprocess": cmd_reprocess, "import": cmd_import, "handoff": cmd_handoff, "sync": cmd_sync,
             "continuar": cmd_continuar, "app": cmd_app, "snapshot": cmd_snapshot, "merge": cmd_merge,
             "work-export": cmd_work_export, "doctor": cmd_doctor, "help": cmd_help}
+# Agent Capabilities: pela linha de comando o main() faz exec antes (offline, sem processo extra);
+# aqui só para o modo interativo e o help.
+CAPS_COMMANDS = ("capabilities", "profiles", "project", "resolve", "launch")
+COMMANDS.update({n: (lambda args, n=n: subprocess.call(
+    [sys.executable, os.path.join(HERE, "capabilities", "cli.py"), n, *args])) for n in CAPS_COMMANDS})
 
 
 def repl():
@@ -762,6 +774,11 @@ def repl():
 
 
 def main(argv):
+    if argv and argv[0] in CAPS_COMMANDS:
+        # Agent Capabilities: funciona sem Supabase (cache local) e o launch faz exec do agente —
+        # exec aqui também, para não sobrar um processo Python vivo durante a sessão.
+        cli = os.path.join(HERE, "capabilities", "cli.py")
+        os.execv(sys.executable, [sys.executable, cli, *argv])
     if not (URL and KEY):
         print("ERRO: SUPABASE_URL/SECRET_KEY ausentes no .env", file=sys.stderr)
         return 1
