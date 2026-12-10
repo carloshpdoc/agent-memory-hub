@@ -66,6 +66,18 @@ Saved for later (decide after the batch above):
 11. **Web viewer** — read-only observability UI for sessions/facts. Lesson from
     claude-mem's unauthenticated-local-API incident: ship with auth from day one.
 
+## Agent Capabilities (Dec 2026)
+
+- [x] Catalog (static, no MCP started), composable profiles, deterministic resolver with reasons
+- [x] Per-project selection stored in `config_items` (no migration), drafts, approval, revisions, rollback
+- [x] Claude Code adapter: hybrid (`--settings`) and strict (`--strict-mcp-config`), immutable generated files
+- [x] `amh capabilities|profiles|project|resolve|launch`; dashboard tab **Capacidades**
+- [x] `amh project verify --bench`: desired vs observed from a real session
+- [ ] Codex adapter (`mcp_servers.<id>.enabled`, `[[skills.config]]`)
+- [ ] Cursor adapter (validate per-project MCP/hooks first)
+- [ ] Usage analytics and human-gated recommendations (unused MCP in 30 days, slow hooks)
+- [ ] Nested plugin skill folders in the component list; LSP measurement
+
 ## Near-term
 
 - **More capture adapters** — **good first issue.** Using `codex.py` (JSONL) or `cursor.py`

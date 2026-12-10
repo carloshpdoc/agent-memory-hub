@@ -520,6 +520,25 @@ injetar os fatos relevantes (projeto atual + globais) no topo do digest.
    - `off` (default): desligado; o resto da ferramenta não muda.
 3. Rode `python3 scripts/extract_facts.py` (coloque num cron pra processar novas sessões).
 
+## Capacidades por projeto
+
+Escolha quais MCPs, skills, hooks e plugins cada projeto recebe — um repo de estudo inicia com
+um MCP em vez de cem. Medido no Claude Code 2.1.341: 103 → 1 MCP, 25 → 1–2 processos filhos,
+~2,8 GiB → ~18 MiB de RSS dos filhos, sem mudar nada da sua config global (um `--settings`
+gerado por projeto; skills via `skillOverrides`, servidores via `deniedMcpServers`, plugins
+via `enabledPlugins`).
+
+```bash
+amh capabilities publish            # dentro do projeto: inventário para o dashboard (sem segredos)
+amh project set --profiles base,learning && amh project approve
+amh launch claude                   # inicia com a seleção aprovada; --resume etc. passam intactos
+amh project verify --bench          # sessão real: desejado x observado
+```
+
+Ou marque na aba **Capacidades** do dashboard. Sem config aprovada = inicia como hoje; funciona
+offline a partir de um cache verificado. Detalhes, matriz de compatibilidade e limites:
+[docs/capabilities.md](docs/capabilities.md).
+
 ## Dashboard (opcional)
 
 Uma visão web da memória compartilhada, instalável como PWA: operação (passos do nightly,

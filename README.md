@@ -603,6 +603,25 @@ for you to remember to run the review.
 Like the facts layer, this is optional, bring-your-own-LLM, and gated by human review: a weak
 judge over-merges, and "newer" is not always "better", so nothing is applied without your sign-off.
 
+## Per-project capabilities
+
+Choose which MCP servers, skills, hooks and plugins each project gets — so a learning repo
+starts with one MCP server instead of a hundred. Measured on Claude Code 2.1.341: 103 → 1 MCP
+servers, 25 → 1–2 child processes, ~2.8 GiB → ~18 MiB child RSS, with nothing changed in your
+global config (one generated `--settings` file per project; skills off via `skillOverrides`,
+servers via `deniedMcpServers`, plugins via `enabledPlugins`).
+
+```bash
+amh capabilities publish            # in the project: inventory for the dashboard (no secrets)
+amh project set --profiles base,learning && amh project approve
+amh launch claude                   # starts with the approved selection; --resume etc. pass through
+amh project verify --bench          # real session: desired vs observed
+```
+
+Or tick them in the dashboard's **Capacidades** tab. No approved config = starts as today;
+works offline from a verified cache. Details, compatibility matrix and limits:
+[docs/capabilities.md](docs/capabilities.md).
+
 ## Dashboard (optional)
 
 A web view of the shared memory, installable as a PWA: operation (nightly steps, capture per
