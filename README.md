@@ -606,8 +606,9 @@ judge over-merges, and "newer" is not always "better", so nothing is applied wit
 ## Per-project capabilities
 
 Choose which MCP servers, skills, hooks and plugins each project gets — so a learning repo
-starts with one MCP server instead of a hundred. Measured on Claude Code 2.1.341: 103 → 1 MCP
-servers, 25 → 1–2 child processes, ~2.8 GiB → ~18 MiB child RSS, with nothing changed in your
+starts with one MCP server instead of a hundred. Measured on Claude Code 2.1.341: 104 → 1 MCP
+servers, 48 → 5–8 child processes, ~4.7 GiB → ~120 MiB child RSS (most of it the hooks of the
+security plugins, kept on by design), 34 s → 3.6 s to start, with nothing changed in your
 global config (one generated `--settings` file per project; skills off via `skillOverrides`,
 servers via `deniedMcpServers`, plugins via `enabledPlugins`).
 

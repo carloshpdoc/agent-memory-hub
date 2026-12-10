@@ -76,7 +76,7 @@ Saved for later (decide after the batch above):
 - [ ] Codex adapter (`mcp_servers.<id>.enabled`, `[[skills.config]]`)
 - [ ] Cursor adapter (validate per-project MCP/hooks first)
 - [ ] Usage analytics and human-gated recommendations (unused MCP in 30 days, slow hooks)
-- [ ] Nested plugin skill folders in the component list; LSP measurement
+- [ ] LSP measurement; usage-based recommendations
 
 ## Near-term
 

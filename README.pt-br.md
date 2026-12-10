@@ -523,8 +523,9 @@ injetar os fatos relevantes (projeto atual + globais) no topo do digest.
 ## Capacidades por projeto
 
 Escolha quais MCPs, skills, hooks e plugins cada projeto recebe — um repo de estudo inicia com
-um MCP em vez de cem. Medido no Claude Code 2.1.341: 103 → 1 MCP, 25 → 1–2 processos filhos,
-~2,8 GiB → ~18 MiB de RSS dos filhos, sem mudar nada da sua config global (um `--settings`
+um MCP em vez de cem. Medido no Claude Code 2.1.341: 104 → 1 MCP, 48 → 5–8 processos filhos,
+~4,7 GiB → ~120 MiB de RSS dos filhos (a maior parte, hooks dos plugins de segurança, mantidos
+ligados de propósito), 34 s → 3,6 s para iniciar, sem mudar nada da sua config global (um `--settings`
 gerado por projeto; skills via `skillOverrides`, servidores via `deniedMcpServers`, plugins
 via `enabledPlugins`).
 
