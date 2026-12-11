@@ -1,6 +1,6 @@
 # ADR 0001 — Agent Capabilities: per-project MCP servers, skills, hooks and plugins
 
-Status: accepted (MVP) · Date: 2026-12-10 · Validated against Claude Code 2.1.341
+Status: accepted (MVP) · Date: 2026-12-10 · Validated against Claude Code 2.1.341, re-validated on 2.1.345
 
 ## Context
 

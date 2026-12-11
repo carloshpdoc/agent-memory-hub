@@ -95,6 +95,9 @@ _amh_claude() {
 # CLAUDE_CONFIG_DIR=~/.claude is NOT the default account.
 ```
 
+Every start prints which account it is using first — `amh [conta padrão: ~/.claude] …` or
+`amh [conta work: ~/.claude-work] …` — then the project, revision and mode.
+
 Behaviour (each case checked): approved config applied; `--resume <id>` of a session that lives
 in the other account switches account and applies that account's config; `--resume`,
 `--continue`, `--model`… preserved; `claude mcp …`/`--version`/`--help` go straight to the
@@ -143,7 +146,9 @@ Limits: the HMAC protects against everything except a process that can read the 
 
 ## Compatibility matrix
 
-Classification is based on tests with the installed versions (Claude Code 2.1.341), not on
+Classification is based on tests with the installed versions (Claude Code 2.1.341, re-validated on
+2.1.345 on 2026-12-11: experiments E2, E3, E5, E6, E8, E11, E12 and E15 behave the same and the 20
+built-in skills are identical; `config` and `migrate-installer` are no longer subcommands), not on
 what the hub can express.
 
 | Capability | Claude Code | Codex CLI | Cursor |

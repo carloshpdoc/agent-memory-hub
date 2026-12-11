@@ -842,3 +842,19 @@ def test_verify_learns_dynamic_mcps_and_the_next_launch_denies_them(env, tmp_pat
     assert obs["dynamic"] == ["term-tool"]                                   # o hub já é conhecido: não vira dynamic
     inv = real_inventory(env["cdir"], env["proj"], env["hooks"], obs, which=WHICH)
     assert "term-tool" in resolver.resolve(inv, cfg(profiles=["base"]))["effective"]["mcp_denied"]
+
+
+def test_status_line_names_the_account_in_use(env, tmp_path, monkeypatch):
+    ctx = _ctx(env, tmp_path, monkeypatch)
+    assert cli.prepare_launch(ctx, timeout=1)["line"].startswith("amh [conta padrão: ~/.claude] ")
+    work = os.path.join(os.path.expanduser("~"), ".claude-work")
+    ctx.account, ctx.config_dir = identity.account({"CLAUDE_CONFIG_DIR": work}), work
+    assert cli.account_label(ctx) == "conta work: ~/.claude-work"
+    assert cli.prepare_launch(ctx, timeout=1)["line"].startswith("amh [conta work: ~/.claude-work] ")
+
+
+def test_subcommand_list_matches_2_1_345():
+    assert cli.launch_argv(["config"])[0] is True          # na 2.1.345 virou texto de prompt: abre sessão
+    assert cli.launch_argv(["migrate-installer"])[0] is True
+    assert cli.launch_argv(["plugin", "list"])[0] is False
+    assert cli.BUILTIN_SKILLS["2.1.345"] == cli.BUILTIN_SKILLS["2.1.341"]

@@ -36,19 +36,21 @@ sys.path.insert(0, os.path.dirname(HERE))                         # scripts/
 from capabilities import catalog, claude_adapter, identity, model, repo, resolver  # noqa: E402
 
 KIND_FLAGS = (("mcp", "mcp"), ("skill", "skill"), ("hook", "hook"), ("plugin", "plugin"))
-# `claude <subcomando>` não abre sessão: vai direto ao binário (lista do `claude --help`, 2.1.341)
+# `claude <subcomando>` não abre sessão: vai direto ao binário. Lista do `claude --help` medida na
+# 2.1.345 (igual à 2.1.341 menos `config` e `migrate-installer`, que viraram texto de prompt).
 CLAUDE_SUBCOMMANDS = frozenset({
-    "accept-program", "agents", "attach", "auth", "auto-mode", "config", "doctor", "gateway", "import",
-    "install", "kill", "logs", "mcp", "migrate-installer", "plugin", "plugins", "purge", "respawn", "rm",
+    "accept-program", "agents", "attach", "auth", "auto-mode", "doctor", "gateway", "import",
+    "install", "kill", "logs", "mcp", "plugin", "plugins", "purge", "respawn", "rm",
     "setup-token", "stop", "ultrareview", "update", "upgrade"})
 CLAUDE_INFO_FLAGS = frozenset({"-v", "--version", "-h", "--help"})
 MAX_LAUNCH_DEPTH = 3       # 1 = dentro de uma sessão lançada (não reaplica); 3 = laço de wrapper: aborta
-# skills embutidas no Claude Code 2.1.341 (medido: sessão sem fonte 'user', E5). Fora desta lista e
-# fora do catálogo = desconhecida = divergência no verify.
-BUILTIN_SKILLS = {"2.1.341": frozenset({
+# skills embutidas no Claude Code, por versão (medido: sessão sem fonte 'user', E5). Fora desta lista e
+# fora do catálogo = desconhecida = divergência no verify. Versão nova: medir antes de acrescentar.
+_BUILTIN_20 = frozenset({
     "deep-research", "design", "design-sync", "dataviz", "update-config", "verify", "debug", "code-review",
     "simplify", "batch", "fewer-permission-prompts", "doctor", "claude-approvals", "loop", "schedule",
-    "claude-api", "workflow-authoring", "run", "run-skill-generator", "plugin-authoring"})}
+    "claude-api", "workflow-authoring", "run", "run-skill-generator", "plugin-authoring"})
+BUILTIN_SKILLS = {"2.1.341": _BUILTIN_20, "2.1.345": _BUILTIN_20}       # 2.1.345: mesmas 20 (medido)
 
 
 def _store_factory():
@@ -346,12 +348,23 @@ def cmd_resolve(a):
     return 0
 
 
+def account_label(ctx):
+    """Qual conta do Claude Code esta sessão usa — a primeira coisa da linha de status."""
+    if ctx.account == "default":
+        return "conta padrão: ~/.claude"
+    cdir = os.path.expanduser(ctx.config_dir or "")
+    home = os.path.expanduser("~")
+    shown = "~" + cdir[len(home):] if cdir.startswith(home + os.sep) else cdir
+    return f"conta {ctx.account}: {shown}"
+
+
 def prepare_launch(ctx, timeout):
     """Resolve e gera. -> dict com gen (dir|None = passthrough), mode, env, line, res, cfg, meta."""
     f = fetch(ctx, timeout=timeout)
     if not f.cfg:
         return {"gen": None, "mode": "passthrough", "env": {}, "res": None, "cfg": None, "meta": f.meta,
-                "line": f"amh: {ctx.project} sem configuração aprovada ({_src(f.meta)}) — iniciando como hoje"}
+                "line": f"amh [{account_label(ctx)}] {ctx.project} sem configuração aprovada ({_src(f.meta)})"
+                        " — iniciando como hoje"}
     res = do_resolve(ctx, f)
     built = claude_adapter.build(res, ctx.inventory, ctx.hook_defs,
                                  local_mcp=lambda n, s: catalog.local_mcp_config(ctx.config_dir, ctx.root, n, s),
@@ -360,7 +373,7 @@ def prepare_launch(ctx, timeout):
         "target": ctx.target, "revision": f.cfg.get("revision"), "config_source": f.meta["source"],
         "stale": f.meta.get("stale", False)})
     c = man["counts"]
-    line = (f"amh: {ctx.project} rev {f.cfg.get('revision')} [{res['mode']}] fonte={_src(f.meta)} — "
+    line = (f"amh [{account_label(ctx)}] {ctx.project} rev {f.cfg.get('revision')} [{res['mode']}] fonte={_src(f.meta)} — "
             f"plugins {c['enabledPlugins']}, skills off {c['skillOverrides_off']}, "
             f"MCP negados {c['deniedMcpServers']}, hooks opcionais {c['optional_hooks']} → {path}")
     for w in sorted(set(res["warnings"] + man["warnings"])):
