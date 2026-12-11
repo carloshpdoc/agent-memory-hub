@@ -50,22 +50,44 @@ def collapse_repeats(rows, limit):
     return out
 
 
+def _best_chunk_by_session(embedding, rows):
+    """session pk (`id`) -> trecho que o vetor casou. É o que de fato bateu com a query;
+    melhor que o head do `content`, que costuma ser boilerplate (caveat/AGENTS.md) idêntico
+    entre sessões. `session_fk` do chunk referencia `sessions.id`."""
+    pks = [r.get("id") for r in rows if r.get("id")]
+    if not pks:
+        return {}
+    out = {}
+    for c in _S.best_chunks(embedding, pks, per_session=1):
+        fk = c.get("session_fk")
+        if fk is not None and fk not in out:
+            out[fk] = _line(c.get("text"))
+    return out
+
+
 def ranked_sessions(query, project=None, limit=8, embedding=None):
-    """Linhas do hybrid_search (com summary), repetições colapsadas, até `limit`."""
-    rows = _S.hybrid_search(query, embedding or embed(query), limit * OVERFETCH, project)
+    """Linhas do hybrid_search com o trecho casado (best_chunks) e o summary, repetições
+    colapsadas, até `limit`."""
+    emb = embedding or embed(query)
+    rows = _S.hybrid_search(query, emb, limit * OVERFETCH, project)
     summ = _S.summaries([r["session_id"] for r in rows if r.get("session_id")])
-    return collapse_repeats([{**r, "summary": summ.get(r.get("session_id"))} for r in rows], limit)
+    chunk = _best_chunk_by_session(emb, rows)
+    return collapse_repeats(
+        [{**r, "summary": summ.get(r.get("session_id")), "chunk": chunk.get(r.get("id"))}
+         for r in rows], limit)
 
 
 def recall(query, project=None, limit=8):
-    """Busca híbrida (semântica+keyword se houver EMBED_KEY; senão full-text)."""
+    """Busca híbrida (semântica+keyword se houver EMBED_KEY; senão full-text). O `text` é o
+    trecho que casou com a query (best_chunks); cai para summary e depois head do content."""
     if not query:
         return []
     if EK:
         rows = ranked_sessions(query, project, limit)
         return [{"session_id": r.get("session_id"), "project": r.get("project"),
                  "score": round(r["score"], 3) if r.get("score") is not None else None,
-                 "text": _line(r.get("content"))} for r in rows]
+                 "text": r.get("chunk") or _line(r.get("summary")) or _line(r.get("content"))}
+                for r in rows]
     rows = _S.fts_sessions(query, project, limit * OVERFETCH)
     return [{"session_id": r.get("session_id"), "project": r.get("project"),
              "text": _line(r.get("summary") or r.get("content"))} for r in collapse_repeats(rows, limit)]
