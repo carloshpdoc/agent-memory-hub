@@ -205,3 +205,91 @@ def test_auto_chain_falls_back_when_llamacpp_is_down(monkeypatch):
     name, caller = ef.pick_caller(lambda k, d=None: {"FACTS_LLM": "auto"}.get(k, d))
     assert caller("p", lambda k, d=None: d) == "ok"
     assert calls == ["llamacpp", "codex"]
+
+
+# --- extracao pelo LLM Switch (gateway local) e isolamento do ambiente dos CLIs ---
+
+def _gateway_fake(monkeypatch, modelos):
+    """Gateway falso: /v1/models devolve `modelos`; /v1/chat/completions registra o pedido."""
+    pedidos = []
+
+    def fake(url, headers, body=None, method="GET", timeout=60, **_):
+        pedidos.append({"url": url, "headers": headers, "body": body, "method": method})
+        if url.endswith("/v1/models"):
+            return json.dumps({"data": modelos})
+        return json.dumps({"choices": [{"message": {"content": '{"facts": []}'}}]})
+    monkeypatch.setattr(ef, "http", fake)
+    return pedidos
+
+
+def _env_llmswitch(tmp_path, **extra):
+    chave = tmp_path / "api-key"
+    chave.write_text("chave-do-gateway\n")
+    env = {"LLMSWITCH_API_KEY_FILE": str(chave), **extra}
+    return lambda k, d=None: env.get(k, d)
+
+
+def test_llmswitch_sempre_pede_modelo_local_explicito(monkeypatch, tmp_path):
+    pedidos = _gateway_fake(monkeypatch, [{"id": "qwen3.6-35b-a3b"}, {"id": "or-glm", "remoto": True}])
+    ef.call_llmswitch("p", _env_llmswitch(tmp_path, LLMSWITCH_MODEL="qwen3.6-35b-a3b"))
+    chat = [p for p in pedidos if p["url"].endswith("/chat/completions")]
+    assert len(chat) == 1
+    assert chat[0]["url"] == "http://127.0.0.1:8090/v1/chat/completions"
+    assert chat[0]["body"]["model"] == "local/qwen3.6-35b-a3b"
+    assert chat[0]["headers"]["Authorization"] == "Bearer chave-do-gateway"
+    assert chat[0]["headers"]["X-LLM-Agent"] == "agent-memory-hub"
+    assert chat[0]["body"]["chat_template_kwargs"] == {"enable_thinking": False, "thinking_budget": 0}
+
+
+def test_llmswitch_nunca_usa_modelo_remoto_nem_carrega_modelo_ausente(monkeypatch, tmp_path):
+    import pytest
+    pedidos = _gateway_fake(monkeypatch, [{"id": "qwen3.6-35b-a3b"}, {"id": "or-glm", "remoto": True}])
+    for modelo in ("or-glm", "openrouter/z-ai/glm-5.3", "nao-existe"):
+        with pytest.raises(RuntimeError, match="indisponivel"):
+            ef.call_llmswitch("p", _env_llmswitch(tmp_path, LLMSWITCH_MODEL=modelo))
+    assert not [p for p in pedidos if p["url"].endswith("/chat/completions")], "nenhum pedido de inferencia"
+
+
+def test_llmswitch_recusa_endereco_fora_do_loopback(monkeypatch, tmp_path):
+    import pytest
+    pedidos = _gateway_fake(monkeypatch, [{"id": "qwen3.6-35b-a3b"}])
+    with pytest.raises(ValueError, match="loopback"):
+        ef.call_llmswitch("p", _env_llmswitch(tmp_path, LLMSWITCH_URL="https://openrouter.ai/api"))
+    assert pedidos == []
+
+
+def test_llmswitch_explicito_nao_tem_cadeia_de_fallback(monkeypatch):
+    calls = []
+
+    def down(p, g, **kw):
+        calls.append("llmswitch")
+        raise ConnectionError("gateway fora do ar")
+    monkeypatch.setitem(ef.PROVIDERS, "llmswitch", down)
+    for outro in ("codex", "claude", "cursor", "llamacpp"):
+        monkeypatch.setitem(ef.PROVIDERS, outro, lambda p, g, _n=outro, **kw: calls.append(_n) or "ok")
+    name, caller = ef.pick_caller(lambda k, d=None: {"FACTS_LLM": "llmswitch"}.get(k, d))
+    assert name == "llmswitch"
+    import pytest
+    with pytest.raises(ConnectionError):
+        caller("p", lambda k, d=None: d)
+    assert calls == ["llmswitch"], "nenhum outro provider (nem API externa) pode ser tentado"
+
+
+def test_cli_env_nao_herda_o_roteamento_da_sessao(monkeypatch):
+    sessao = {"ANTHROPIC_BASE_URL": "http://127.0.0.1:8090", "ANTHROPIC_AUTH_TOKEN": "x",
+              "ANTHROPIC_MODEL": "openrouter/z-ai/glm-5.3", "ANTHROPIC_DEFAULT_HAIKU_MODEL": "openrouter/z-ai/glm-5.3",
+              "CLAUDE_CODE_SUBAGENT_MODEL": "openrouter/z-ai/glm-5.3", "ANTHROPIC_CUSTOM_HEADERS": "X-LLM-Agent: c",
+              "CLAUDE_CODE_MAX_CONTEXT_TOKENS": "1048576", "LLM_SWITCH_API_KEY": "y", "ANTHROPIC_API_KEY": ""}
+    preservar = {"HOME": "/Users/u", "PATH": "/bin", "CLAUDE_CONFIG_DIR": "/Users/u/.claude-work",
+                 "CLAUDE_CODE_OAUTH_TOKEN": "login-nativo"}
+    for k, v in {**sessao, **preservar}.items():
+        monkeypatch.setenv(k, v)
+    e = ef._cli_env()
+    assert not set(sessao) & set(e), f"herdou: {set(sessao) & set(e)}"
+    assert all(e[k] == v for k, v in preservar.items())
+    assert e["AMH_NO_CAPTURE"] == "1"
+
+
+def test_cli_env_preserva_chave_anthropic_real(monkeypatch):
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "chave-real-do-usuario")
+    assert ef._cli_env()["ANTHROPIC_API_KEY"] == "chave-real-do-usuario"

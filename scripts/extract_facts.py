@@ -260,13 +260,49 @@ def call_llamacpp(prompt, g, schema=None):
     no preset do servidor, nao por request."""
     base = g("LLAMACPP_URL", "http://127.0.0.1:8080").rstrip("/")
     model = g("LLAMACPP_MODEL", "qwen3.6-35b-a3b")
-    timeout = int(g("LLAMACPP_TIMEOUT", "300"))
-    headers = {"Content-Type": "application/json"}
-    key = _llamacpp_key(g)
+    return _chat_json(base, model, _llamacpp_key(g), int(g("LLAMACPP_TIMEOUT", "300")),
+                      float(g("LLAMACPP_TEMPERATURE", "0.2")), prompt, schema)
+
+
+# LLM Switch: gateway local (127.0.0.1:8090) que roteia por pedido para o motor local ativo ou para provedores
+# remotos (OpenRouter). A extração usa SEMPRE um modelo local explícito (`local/<apelido>`): o gateway nunca manda
+# `local/...` para um provedor remoto, então não há custo nem saída de dados da máquina.
+LLMSWITCH_HOSTS = ("127.0.0.1", "localhost", "::1")
+
+
+def call_llmswitch(prompt, g, schema=None):
+    """Extração pelo LLM Switch com modelo LOCAL explícito, sem fallback.
+
+    - Destino: LLMSWITCH_URL (só loopback) e LLMSWITCH_MODEL, sempre enviado como `local/<apelido>`.
+    - Antes de pedir, confere em /v1/models se o apelido existe no motor local ativo: se não existir
+      (outro motor ativo, gateway fora do ar), falha sem carregar nada; a sessão fica pendente para a
+      próxima rodada (a fila é o próprio `facts_extracted_at` vazio).
+    - Chave: a de inferência do gateway (LLMSWITCH_API_KEY_FILE, padrão ~/.config/llm-proxy/api-key),
+      nunca a de admin."""
+    base = g("LLMSWITCH_URL", "http://127.0.0.1:8090").rstrip("/")
+    if urllib.parse.urlparse(base).hostname not in LLMSWITCH_HOSTS:
+        raise ValueError(f"LLMSWITCH_URL precisa ser loopback, nao {base}")
+    apelido = g("LLMSWITCH_MODEL", "qwen3.6-35b-a3b")
+    if apelido.startswith("local/"):
+        apelido = apelido[len("local/"):]
+    with open(os.path.expanduser(g("LLMSWITCH_API_KEY_FILE", "~/.config/llm-proxy/api-key"))) as f:
+        key = f.read().strip()
+    listados = json.loads(http(f"{base}/v1/models", {"Authorization": f"Bearer {key}"}, timeout=10))
+    locais = {m.get("id") for m in listados.get("data", []) if not m.get("remoto")}
+    if apelido not in locais:
+        raise RuntimeError(f"modelo local {apelido} indisponivel no motor ativo do LLM Switch; sessao fica pendente")
+    return _chat_json(base, f"local/{apelido}", key, int(g("LLMSWITCH_TIMEOUT", "300")),
+                      float(g("LLMSWITCH_TEMPERATURE", "0.2")), prompt, schema,
+                      extra_headers={"X-LLM-Agent": "agent-memory-hub"})
+
+
+def _chat_json(base, model, key, timeout, temperature, prompt, schema=None, extra_headers=None):
+    """Chat Completions com saida forcada pelo schema (gramatica no llama.cpp) e sem raciocinio."""
+    headers = {"Content-Type": "application/json", **(extra_headers or {})}
     if key:
         headers["Authorization"] = f"Bearer {key}"
     body = {"model": model, "messages": [{"role": "user", "content": prompt}],
-            "temperature": float(g("LLAMACPP_TEMPERATURE", "0.2")),
+            "temperature": temperature,
             "response_format": {"type": "json_schema",
                                 "json_schema": {"name": "output", "strict": True,
                                                 "schema": schema or FACTS_SCHEMA}},
@@ -280,8 +316,24 @@ def call_llamacpp(prompt, g, schema=None):
 # --- providers CLI: usam a LLM ja instalada/logada na maquina (sem API key,
 # sem servidor local). Cada um faz shell-out e devolve o texto bruto.
 # AMH_NO_CAPTURE=1 impede que a propria chamada headless vire uma sessao capturada.
+#
+# Variaveis que uma sessao de agente aberta por um launcher (ex.: claude-switch, codex-switch do LLM Switch)
+# poe no ambiente para mandar ESSA sessao a um gateway/modelo. Se o extrator rodar dentro dessa sessao (o agente
+# chama `amh` pelo terminal), o CLI herdaria o modelo e o provedor dela, inclusive um remoto pago. Removidas, o
+# CLI volta a usar a propria autenticacao nativa (login do Claude Code / Codex), que nao vem do ambiente.
+_ENV_DE_SESSAO = (
+    "ANTHROPIC_BASE_URL", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_MODEL", "ANTHROPIC_SMALL_FAST_MODEL",
+    "ANTHROPIC_DEFAULT_OPUS_MODEL", "ANTHROPIC_DEFAULT_SONNET_MODEL", "ANTHROPIC_DEFAULT_HAIKU_MODEL",
+    "ANTHROPIC_DEFAULT_FABLE_MODEL", "ANTHROPIC_CUSTOM_HEADERS", "CLAUDE_CODE_SUBAGENT_MODEL",
+    "CLAUDE_CODE_MAX_CONTEXT_TOKENS", "LLM_SWITCH_API_KEY",
+)
+
+
 def _cli_env():
-    e = dict(os.environ)
+    e = {k: v for k, v in os.environ.items() if k not in _ENV_DE_SESSAO}
+    # O launcher define ANTHROPIC_API_KEY="" para bloquear a API direta; vazia ela tambem nao serve ao CLI.
+    if e.get("ANTHROPIC_API_KEY", None) == "":
+        del e["ANTHROPIC_API_KEY"]
     e["AMH_NO_CAPTURE"] = "1"
     return e
 
@@ -354,7 +406,7 @@ def call_codex(prompt, g, **_):
 
 
 PROVIDERS = {"gemini": call_gemini, "ollama": call_ollama, "openai": call_openai,
-             "llamacpp": call_llamacpp,
+             "llamacpp": call_llamacpp, "llmswitch": call_llmswitch,
              "codex": call_codex, "claude": call_claude, "cursor": call_cursor}
 DEFAULT_CHAIN = "llamacpp,codex,claude,cursor"
 

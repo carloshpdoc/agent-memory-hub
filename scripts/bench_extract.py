@@ -73,8 +73,9 @@ def near_dupes(store, facts):
     return dupes
 
 
-def run_model(model, sessions, known, g_base, out):
-    g = lambda k, d=None: model if k == "LLAMACPP_MODEL" else g_base(k, d)  # noqa: E731
+def run_model(model, sessions, known, g_base, out, provider="llamacpp"):
+    chave_modelo = "LLMSWITCH_MODEL" if provider == "llmswitch" else "LLAMACPP_MODEL"
+    g = lambda k, d=None: model if k == chave_modelo else g_base(k, d)  # noqa: E731
     stats = {"model": model, "sessions": len(sessions), "ok": 0, "errors": 0, "empty": 0,
              "facts": 0, "procedures": 0, "seconds": 0.0, "all_facts": []}
     for s in sessions:
@@ -83,7 +84,7 @@ def run_model(model, sessions, known, g_base, out):
                                   content=(s.get("content") or "")[:ef.MAX_CONTENT])
         t0 = time.time()
         try:
-            raw = ef.call_llamacpp(prompt, g)
+            raw = ef.PROVIDERS[provider](prompt, g)
             err = None
         except Exception as e:  # counted, never swallowed
             raw, err = "", f"{type(e).__name__}: {e}"
@@ -114,6 +115,8 @@ def main(argv=None):
     ap.add_argument("--n", type=int, default=12, help="sessions in the sample")
     ap.add_argument("--pool", type=int, default=300, help="recent extracted sessions to sample from")
     ap.add_argument("--out", required=True, help="JSONL with every model output, for manual review")
+    ap.add_argument("--provider", default="llamacpp", choices=["llamacpp", "llmswitch"],
+                    help="llamacpp (llama-server direto) ou llmswitch (gateway local, modelo local/<apelido>)")
     ap.add_argument("--sessions-file", help="pin the sample: one session_id per line (ignores --n/--pool)")
     args = ap.parse_args(argv)
 
@@ -141,7 +144,7 @@ def main(argv=None):
     with open(args.out, "w") as out:
         for model in [m.strip() for m in args.models.split(",") if m.strip()]:
             print(f"== {model}", flush=True)
-            results.append(run_model(model, sessions, known, g_base, out))
+            results.append(run_model(model, sessions, known, g_base, out, provider=args.provider))
 
     print("\nmodel | ok/err | empty | facts | procedures | dedup>=0.90 | s/session")
     for r in results:
