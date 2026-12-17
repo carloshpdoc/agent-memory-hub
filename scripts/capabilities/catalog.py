@@ -288,7 +288,8 @@ def _plugin_items(pid, scope, path, version, enabled, which, skipped, source="pl
         stem = os.path.splitext(os.path.basename(wf))[0]   # o Claude Code expõe workflow de plugin como skill
         if NAME_RE.match(stem):
             sk.append(_item(f"skill:plugin:{pname}:{stem}", "skill", "plugin", f"{rt}:{stem}", plugin=pid,
-                            description="workflow do plugin (aparece como skill)", registered_by="workflow"))
+                            description="workflow do plugin (aparece como skill)", registered_by="workflow",
+                            description_len=0, model_invocable=True))
             origin["workflow"] = origin.get("workflow", 0) + 1
     mc = []
     for sname, cfg in sorted(_plugin_mcp(path).items()):

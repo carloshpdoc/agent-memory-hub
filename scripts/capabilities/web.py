@@ -15,6 +15,62 @@ POLICY_NOTE = ("a política local de cada máquina (policy.json) não chega ao d
                " aparece aqui como ativo e só é bloqueado no launch daquela máquina")
 
 
+EST_NOTE = ("estimativa dos tokens das DESCRIÇÕES DE SKILLS: caracteres das descrições das skills que o modelo"
+            " pode invocar ÷ 4. Não é o prefixo do modelo (system prompt, ferramentas, CLAUDE.md e memória ficam de"
+            " fora) e é um limite superior: o Claude Code omite descrições quando a lista passa do orçamento dele.")
+AGENTS_NOTE = ("agentes: só os que vêm de plugins (agents/*.md). Os tipos nativos e os de ~/.claude/agents não são"
+               " inventariados nem controlados por projeto; o número real aparece no observado.")
+PROVENANCE = {"available": "medido", "selection": "calculado", "resolved": "calculado",
+              "skill_desc_tokens_est": "estimado", "observed": "medido", "observed_missing": "não verificado"}
+
+
+def _counts(items):
+    sk = [i for i in items if i["kind"] == "skill"]
+    model_sk = [i for i in sk if i.get("model_invocable", True)]
+    plugins = [i for i in items if i["kind"] == "plugin"]
+    chars = sum(i.get("description_len", len(i.get("description") or "")) for i in model_sk)
+    return {"mcp": sum(i["kind"] == "mcp" for i in items), "skills": len(sk), "skills_model": len(model_sk),
+            "plugins": len(plugins), "agents_plugin": sum((i.get("components") or {}).get("agents", 0) for i in plugins),
+            "hooks": sum(i["kind"] == "hook" for i in items), "skill_desc_chars": chars,
+            "skill_desc_tokens_est": round(chars / 4)}
+
+
+def layers(inv, res, cfg, profiles):
+    """As quatro camadas que o PWA mostra (a quarta, observada, vem de cap-observed): disponível (medido no
+    disco da máquina), seleção por perfis e overrides, resolvido (calculado pelo resolver). Só contagens."""
+    by = {i["id"]: i for i in inv}
+    dec = (res or {}).get("decisions") or {}
+    out = {"available": _counts(inv), "selection": None, "resolved": None, "provenance": PROVENANCE,
+           "estimate_note": EST_NOTE, "agents_note": AGENTS_NOTE,
+           # publicado antes da correção do catálogo: nenhuma skill traz o tamanho da descrição
+           "legacy_inventory": any(i["kind"] == "skill" for i in inv)
+                               and not any("description_len" in i for i in inv if i["kind"] == "skill"),
+           "protected": [{"id": c, "state": (dec.get(c) or {}).get("state")} for c in sorted(by)
+                         if model.matches(c, list(model.DEFAULT_PROTECTED))]}
+    if not res or res.get("effective") is None:
+        return out
+    allp = {**model.BUILTIN_PROFILES, **(profiles or {})}
+    per, owners = {}, {}
+    for pname in cfg.get("profiles", []):
+        hits = sorted(resolver.profile_hits(by, allp[pname])) if pname in allp else None
+        per[pname] = None if hits is None else len(hits)
+        for cid in hits or []:
+            owners.setdefault(cid, []).append(pname)
+    out["selection"] = {
+        "profiles": per, "enable": len(cfg.get("enable", [])), "disable": len(cfg.get("disable", [])),
+        "shared": {c: ps for c, ps in sorted(owners.items()) if len(ps) > 1},
+        "dependencies": [{"id": c, "reason": d["reasons"][0]} for c, d in sorted(dec.items())
+                         if d.get("reasons") and d["reasons"][0].startswith("necessário para")],
+        "linked": sum(d["state"] == "linked" for d in dec.values())}
+    out["resolved"] = _counts([by[c] for c, d in dec.items() if d["state"] in resolver.ON and c in by])
+    return out
+
+
+def _redundancy(inv, res, target):
+    found = redundancy.diagnose(inv, (res or {}).get("decisions"), account=target)
+    return {"summary": redundancy.summary(found), "findings": found}
+
+
 def _name(body_or_value):
     v = body_or_value.get("name") if isinstance(body_or_value, dict) else body_or_value
     if not isinstance(v, str) or not NAME_RE.match(v):
@@ -69,11 +125,12 @@ def project_view(rp, name, target=None):
     if observed is not None:
         approved_rev = (doc.get("approved") or {}).get("revision")
         observed = {**observed, "current": observed.get("revision") == approved_rev, "approved_revision": approved_rev}
-    found = redundancy.diagnose(inv, (res["draft"] or {}).get("decisions"), account=target)
+    lay = layers(inv, res["draft"], doc.get("draft") or {}, rp.profiles())
     return {"doc": doc, "item_hash": meta.get("item_hash"), "targets": targets, "target": target,
             "inventory_updated": (inv_meta or {}).get("source"), "inventory": inv,
             "resolution": res, "diff": model.diff(doc.get("approved"), doc["draft"]), "observed": observed,
-            "redundancy": {"summary": redundancy.summary(found), "findings": found}, "notes": [POLICY_NOTE]}
+            "redundancy": _redundancy(inv, res["draft"], target), "layers": lay,
+            "notes": [POLICY_NOTE]}
 
 
 def preview(rp, body):
@@ -86,9 +143,12 @@ def preview(rp, body):
     if target is not None and (not isinstance(target, str) or not NAME_RE.match(target)):
         raise ValueError("target inválido")
     inv, _ = inventory_for(rp, target, doc["project"]) if target else ([], None)
-    res = _resolve(rp, inv, model.validate_config(body.get("draft") or {}), target)
+    draft = model.validate_config(body.get("draft") or {})
+    res = _resolve(rp, inv, draft, target)
     settings = claude_adapter.build(res, inv)["settings"] if res["effective"] else None   # sem segredos
     return {"resolution": res, "summary": resolver.summary(res), "settings": settings,
+            "layers": layers(inv, res, draft, rp.profiles()),
+            "redundancy": _redundancy(inv, res, target),
             "diff": model.diff(doc.get("approved"), model.validate_config(body.get("draft") or {}))}
 
 

@@ -30,6 +30,16 @@ def _selectable(cid, pattern):
     return not cid.startswith("mcp:project:") or pattern == cid
 
 
+def profile_hits(ids, prof):
+    """{id: padrão} do que o perfil seleciona entre `ids` (include menos exclude, MCP de projeto só por id)."""
+    out = {}
+    for cid in ids:
+        p = model.matches(cid, prof.get("include", []))
+        if p and _selectable(cid, p) and not model.matches(cid, prof.get("exclude", [])):
+            out[cid] = p
+    return out
+
+
 def _want(items, cfg, profiles, local, run, warnings):
     """id -> (bool, reason): o desejo de cada camada, na ordem."""
     want = {}
@@ -38,13 +48,10 @@ def _want(items, cfg, profiles, local, run, warnings):
         if prof is None:
             warnings.append(f"perfil desconhecido: {pname}")
             continue
-        hit = False
-        for cid in items:
-            p = model.matches(cid, prof.get("include", []))
-            if p and _selectable(cid, p) and not model.matches(cid, prof.get("exclude", [])):
-                want[cid] = (True, f"perfil {pname} ({p})")
-                hit = True
-        if not hit:
+        hits = profile_hits(items, prof)
+        for cid, p in hits.items():
+            want[cid] = (True, f"perfil {pname} ({p})")
+        if not hits:
             warnings.append(f"perfil {pname}: nada instalado aqui corresponde aos padrões")
     for label, layer in (("projeto", cfg), ("override local", local or {}), ("override da execução", run or {})):
         for key in ("enable", "disable"):

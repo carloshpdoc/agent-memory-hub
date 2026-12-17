@@ -131,24 +131,95 @@
     return list(KIND[C.sub]);
   }
 
+  /* Origem de cada número: medido (disco/sessão real), calculado (resolver), estimado, não verificado. */
+  const PROV = { medido: 'ok', calculado: '', estimado: 'warn', 'não verificado': 'bad' };
+  const tag = (k) => `<span class="pill ${PROV[k] || ''}">${esc(k)}</span>`;
+  const n = (x) => (x === null || x === undefined ? '—' : esc(x));
+  const cut = (a, b) => (b && a !== null && a !== undefined && a < b ? `−${Math.round((1 - a / b) * 100)}%` : '');
+
   function overview() {
-    const s = C.preview.summary || {}, w = C.preview.resolution.warnings || [], o = C.view.observed;
+    const s = C.preview.summary || {}, w = C.preview.resolution.warnings || [];
     const states = ['enabled', 'linked', 'always-on', 'disabled', 'blocked', 'unavailable'];
     const rows = Object.entries(s).map(([k, c]) => `<tr><td>${esc(k)}</td>${states.map((st) => `<td>${esc(c[st] || '')}</td>`).join('')}</tr>`).join('');
-    const notes = (C.view.notes || []).map((n) => `<p class="muted small">${esc(n)}</p>`).join('');
-    return `<div class="card"><h3>Rascunho resolvido</h3>${notes}<table class="caps-table"><tr><th></th>${states.map((x) => `<th>${STATE[x][0]}</th>`).join('')}</tr>${rows}</table>
+    const notes = (C.view.notes || []).map((x) => `<p class="muted small">${esc(x)}</p>`).join('');
+    return `${layersCard()}${selectionCard()}
+      <div class="card"><h3>Rascunho resolvido, por estado</h3>${notes}<table class="caps-table"><tr><th></th>${states.map((x) => `<th>${STATE[x][0]}</th>`).join('')}</tr>${rows}</table>
       ${w.map((x) => `<div class="pill warn">${esc(x)}</div>`).join(' ')}</div>
-      <div class="card"><h3>Observado numa sessão real</h3>${o ? `
+      ${observedCard()}${protectedCard()}${redundancyCard()}`;
+  }
+
+  function layersCard() {
+    const L = C.preview.layers;
+    if (!L) return '';
+    const av = L.available, rs = L.resolved, o = C.view.observed, oc = (o && o.counts) || null;
+    const obsTag = !o ? tag('não verificado') : o.current ? tag('medido') : `${tag('medido')} <span class="pill warn">rev antiga</span>`;
+    const rows = [['MCPs', 'mcp', 'mcp_servers'], ['Skills registradas', 'skills', 'skills'],
+      ['… que o modelo pode invocar', 'skills_model', null], ['Plugins', 'plugins', 'plugins'],
+      ['Agentes de plugin', 'agents_plugin', 'agents'], ['Hooks', 'hooks', null], ['Ferramentas', null, 'tools']];
+    const body = rows.map(([label, k, ok]) => `<tr><td>${label}</td><td>${k ? n(av[k]) : '—'}</td>
+      <td>${k && rs ? n(rs[k]) : '—'}</td><td>${k && rs ? cut(rs[k], av[k]) : ''}</td>
+      <td>${ok && oc ? n(oc[ok]) : '—'}</td></tr>`).join('');
+    const est = `<tr class="caps-est"><td>Descrições de skills ≈ tokens</td><td>~${n(av.skill_desc_tokens_est)}</td>
+      <td>${rs ? '~' + n(rs.skill_desc_tokens_est) : '—'}</td><td>${rs ? cut(rs.skill_desc_tokens_est, av.skill_desc_tokens_est) : ''}</td><td>—</td></tr>`;
+    return `<div class="card"><h3>Camadas</h3>
+      ${L.legacy_inventory ? '<p><span class="pill warn">inventário publicado antes da correção do catálogo: rode <span class="mono">amh capabilities publish</span> na máquina para contagens completas</span></p>' : ''}
+      <table class="caps-table caps-layers"><tr><th></th><th>1 · Disponível ${tag('medido')}</th><th>3 · Resolvido ${tag('calculado')}</th>
+        <th>redução</th><th>4 · Observado ${obsTag}</th></tr>${body}${est}</table>
+      <p class="muted small">${tag('estimado')} ${esc(L.estimate_note)}</p>
+      <p class="muted small">${esc(L.agents_note)} Observado conta todos os agentes e ferramentas da sessão, nativos inclusive: não compare linha a linha com o disponível.</p>
+      ${rs ? '' : '<p class="muted">Rascunho sem seleção: o agente inicia como hoje (ambiente completo).</p>'}</div>`;
+  }
+
+  function selectionCard() {
+    const sel = C.preview.layers && C.preview.layers.selection;
+    if (!sel) return '';
+    const profs = Object.entries(sel.profiles).map(([p, c]) => `<span class="pill ${c ? '' : 'warn'}">${esc(p)}: ${c === null ? 'desconhecido' : `${esc(c)} item(ns)`}</span>`).join(' ');
+    const shared = Object.entries(sel.shared).map(([id, ps]) => `<div class="mono small">${esc(id)} <span class="muted">← ${ps.map(esc).join(', ')}</span></div>`).join('');
+    const deps = sel.dependencies.map((d) => `<div class="mono small">${esc(d.id)} <span class="muted">${esc(d.reason)}</span></div>`).join('');
+    return `<div class="card"><h3>2 · Seleção ${tag('calculado')}</h3>
+      <p>${profs || '<span class="muted">nenhum perfil</span>'}</p>
+      <p class="small">overrides do projeto: ${esc(sel.enable)} ligado(s), ${esc(sel.disable)} desligado(s) à mão · ${esc(sel.linked)} item(ns) vêm junto com plugins</p>
+      ${shared ? `<details><summary>Compartilhados entre perfis (${Object.keys(sel.shared).length}) — decididos uma vez só</summary>${shared}</details>` : ''}
+      ${deps ? `<details><summary>Dependências (${sel.dependencies.length}) — plugins ligados porque um componente pediu</summary>${deps}</details>` : ''}</div>`;
+  }
+
+  function observedCard() {
+    const o = C.view.observed;
+    return `<div class="card"><h3>4 · Observado numa sessão real</h3>${o ? `
         <p>${esc(fmtDate(o.at))} · Claude Code ${esc(o.claude_code_version || '?')} · rev ${esc(o.revision ?? '?')}</p>
         ${o.current ? '' : `<p><span class="pill warn">observado é da rev ${esc(o.revision ?? '?')}, a aprovada é a rev ${esc(o.approved_revision ?? '—')}: NÃO verificado</span></p>`}
         <p>${o.leaks ? `<span class="pill bad">${esc(o.leaks)} divergência(s)</span>` : (o.current ? '<span class="pill ok">MCPs, plugins e skills batem com o desejado</span>' : '')}
         MCP ${esc(o.counts?.mcp_servers ?? '?')} · skills ${esc(o.counts?.skills ?? '?')} · plugins ${esc(o.counts?.plugins ?? '?')}
+        · agentes ${esc(o.counts?.agents ?? '?')} · ferramentas ${esc(o.counts?.tools ?? '?')}
         ${o.usage && !o.usage.invalid ? ` · pico de ${esc(o.usage.descendants)} processos filhos, ${esc(o.usage.descendants_rss_mib)} MiB (RSS somado)` : ''}
         ${o.usage && o.usage.invalid ? ` · <span class="pill warn">benchmark inválido: ${esc(o.usage.invalid)}</span>` : ''}</p>
         ${(o.problems || []).length ? `<div class="mono small">${o.problems.slice(0, 20).map(esc).join('<br>')}</div>` : ''}
         <p class="muted small">Hooks: contados por evento, sem saber qual comando rodou — não entram no "bate com o desejado".</p>`
-      : '<p class="muted">Ainda não verificado. Na máquina: <span class="mono">amh project verify --bench</span> (sobe uma sessão de teste e compara).</p>'}
+      : `<p>${tag('não verificado')} Na máquina: <span class="mono">amh project verify --bench</span> (sobe uma sessão de teste e compara; usa uma chamada ao modelo).</p>`}
       <p class="muted">Selecionado aqui = desejado. Só o <em>observado</em> prova que está ativo.</p></div>`;
+  }
+
+  function protectedCard() {
+    const ps = (C.preview.layers && C.preview.layers.protected) || [];
+    if (!ps.length) return '';
+    return `<div class="card"><h3>Capacidades protegidas</h3><p class="muted small">Seguem a config global; nenhum perfil ou override de projeto as desliga.</p>
+      ${ps.map((p) => `<div class="small"><span class="mono">${esc(p.id)}</span> ${p.state ? `<span class="pill ${(STATE[p.state] || [])[1] || ''}">${esc((STATE[p.state] || [p.state])[0])}</span>` : ''}</div>`).join('')}</div>`;
+  }
+
+  function redundancyCard() {
+    const R = C.preview.redundancy || C.view.redundancy;
+    if (!R) return '';
+    const LV = [['proven', 'Duplicação comprovada', 'bad'], ['possible', 'Sobreposição possível', 'warn'], ['collision', 'Colisão de nome', '']];
+    const group = ([lv, label]) => {
+      const fs = R.findings.filter((f) => f.level === lv);
+      if (!fs.length) return '';
+      return `<details><summary>${label} (${fs.length})</summary>${fs.map((f) => `<div class="caps-red"><div class="small">${esc(f.why)}</div>
+        ${f.members.map((m) => `<div class="mono small">${esc(m.id)} <span class="muted">${esc(m.source || '')}${m.plugin ? ' · ' + esc(m.plugin) : ''}${m.version ? ' · v' + esc(m.version) : ''}${m.account ? ' · ' + esc(m.account) : ''}</span>
+          ${m.state ? `<span class="pill ${(STATE[m.state] || [])[1] || ''}">${esc((STATE[m.state] || [m.state])[0])}</span>` : ''}</div>`).join('')}</div>`).join('')}</details>`;
+    };
+    return `<div class="card"><h3>Redundâncias <span class="muted small">só leitura: nada é removido ou desligado daqui</span></h3>
+      <p>${LV.map(([lv, label, cls]) => `<span class="pill ${cls}">${label}: ${esc(R.summary[lv])}</span>`).join(' ')}</p>
+      ${LV.map(group).join('')}</div>`;
   }
 
   function list(kind) {
@@ -184,13 +255,19 @@
       <input type="checkbox" data-c="toggle" data-id="${esc(i.id)}" ${on ? 'checked' : ''} ${lock || d.state === 'linked' ? 'disabled' : ''}
         title="${esc(lock || (d.state === 'linked' ? 'vem com o plugin' : ''))}">
       <div class="caps-main"><div><strong>${esc(i.name)}</strong> <span class="pill ${cls}">${esc(label)}</span>
+        ${i.model_invocable === false ? '<span class="pill muted" title="disable-model-invocation: a descrição não vai para o contexto do modelo">só comando /</span>' : ''}
         <span class="muted mono small">${esc(i.source)}${i.plugin ? ' · ' + esc(i.plugin) : ''}${i.version ? ' · v' + esc(i.version) : ''}</span>
         ${manual ? `<span class="pill">${manual}</span> <button class="ghost small" data-c="unset" data-id="${esc(i.id)}">usar o do perfil</button>` : ''}</div>
         <div class="muted small">${esc(i.description || '')}</div>
         <div class="small">${(d.reasons || []).map(esc).join(' · ')}</div>
         ${(i.missing || []).length ? `<div class="small warn">falta: ${i.missing.map(esc).join(', ')}</div>` : ''}
-        ${i.components ? `<div class="small muted">traz: ${esc((i.components.skills || []).length)} skills, ${esc((i.components.mcp || []).length)} MCP${i.components.hooks ? ', hooks' : ''}${i.components.agents ? `, ${esc(i.components.agents)} agents` : ''}${i.components.commands ? `, ${esc(i.components.commands)} comandos` : ''} — desligar o plugin desliga tudo isso</div>` : ''}
+        ${i.components ? `<div class="small muted">traz: ${esc((i.components.skills || []).length)} skills${skillsBy(i.components)}, ${esc((i.components.mcp || []).length)} MCP${i.components.hooks ? ', hooks' : ''}${i.components.agents ? `, ${esc(i.components.agents)} agents` : ''}${i.components.commands ? `, ${esc(i.components.commands)} comandos` : ''} — desligar o plugin desliga tudo isso${i.components.skill_md_unregistered ? ` · ${esc(i.components.skill_md_unregistered)} SKILL.md no disco que o plugin não registra` : ''}</div>` : ''}
       </div></div>`;
+  }
+
+  function skillsBy(c) {
+    const by = Object.entries(c.skills_by || {});
+    return by.length ? ` (${by.map(([k, v]) => `${esc(v)} por ${esc(k)}`).join(', ')})` : '';
   }
 
   function profiles() {

@@ -25,3 +25,8 @@
 #tab-caps .warn { color: var(--warn); }
 #tab-caps textarea { width: 100%; margin: 8px 0; box-sizing: border-box; }
 #tab-caps .error { color: var(--bad); }
+.caps-layers td:not(:first-child), .caps-layers th:not(:first-child) { white-space: nowrap; }
+.caps-est td { color: var(--muted); font-style: italic; }
+.caps-red { padding: 6px 0; border-top: 1px solid var(--border); }
+#tab-caps details { margin-top: 8px; }
+#tab-caps summary { cursor: pointer; }
