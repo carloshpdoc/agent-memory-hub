@@ -123,3 +123,11 @@ def test_profile_missing_on_this_account_only_warns(inv):
 def test_unknown_profile_in_a_saved_config_only_warns(inv):
     r = _res(inv, ["base", "backend"])
     assert "perfil desconhecido: backend" in r["warnings"] and r["effective"]["mcp"] == ["agent-memory-hub"]
+
+
+def test_every_new_profile_is_documented():
+    import os
+    doc = open(os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "docs", "capabilities.md"),
+               encoding="utf-8").read()
+    for name in NEW:
+        assert f"| `{name}` |" in doc, name

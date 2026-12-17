@@ -42,7 +42,7 @@ No approved config for a project = the agent starts exactly as it does today.
 | Concept | Where |
 |---|---|
 | capability id | `mcp:user:godot`, `mcp:local:x`, `mcp:project:x` (repo `.mcp.json`), `mcp:plugin:firebase:firebase`, `mcp:claudeai:claude.ai Gmail`, `skill:user:handoff`, `skill:project:x`, `skill:synced:pdf`, `skill:plugin:<plugin>:<skill>`, `plugin:<id>@<market>`, `hook:optional:<name>`, `hook:plugin:<id>`, `hook:global:<event>:<sha8>` |
-| profile | `{description, include, exclude}` — fnmatch patterns over ids; 11 built in, yours in `cap-profile` |
+| profile | `{description, include, exclude}` — fnmatch patterns over ids; 25 built in (below), yours in `cap-profile` |
 | project doc | `cap-project` `<project>@<account>`: `draft`, `approved` (with `revision`), last 20 `revisions` |
 | inventory | `cap-inventory` `<target>` (account level) and `<target>\|<project>` (repo skills, `.mcp.json`, local scope) |
 | observed | `cap-observed` `<target>\|<project>`: what the last real session loaded, and for which revision |
@@ -59,6 +59,106 @@ mandatory.
 
 States: `enabled`, `linked`, `always-on`, `disabled`, `blocked`, `unavailable`, and
 `inherit` (no config).
+
+## Plugin skill discovery
+
+Claude Code registers a plugin's skills from the conventional `skills/<x>/SKILL.md` **plus**
+every path listed under `skills` in the plugin's `plugin.json` and in its entry in the
+marketplace's `marketplace.json` (a path is a skill if it holds a `SKILL.md`, else a folder of
+skills; `./` is a skill at the plugin root). The registered name is `<manifest name>:<folder>`
+and a plugin MCP is `plugin:<manifest name>:<server>` — the manifest `name`, which is not always
+the install id (`qdrant-skills` registers as `qdrant:`, `youdotcom-agent-skills` as `you:`).
+Ids keep the install-id name, so saved configs stay valid; only `name` follows the manifest
+(this is what `deniedMcpServers` and the observed comparison match on).
+
+A `SKILL.md` on disk that no rule registers is **discovered, not registered**: it is counted per
+plugin (`components.skill_md_unregistered`) and never becomes an item. Vocabulary used in the
+CLI and the PWA: installed → discovered → registered → selected → resolved → observed.
+
+Measured on 2026-12-17 (personal account; work in parentheses), against this session's own skill
+list: registered skills 537 → 635 (497 → 596); `gamedev` 0 → 67 (marketplace.json),
+`skills-for-real-engineers` 0 → 25 (plugin.json; 14 of them `disable-model-invocation`, which
+keep the slash command and drop the description from the model's context), `humanizer` 0 → 1;
+`figma`, `qdrant` and `huggingface-skills` were already right (19, 20 and 10 extra `SKILL.md`
+files are not registered); 81 (82) names corrected to the manifest name, 4 (5) of them plugin MCPs
+whose `deniedMcpServers` entry did not match before.
+
+## Built-in profiles
+
+The 11 original profiles are unchanged (pinned by hash in the tests). Added on 2026-12-17, each
+checked against the real inventories of both accounts:
+
+| profile | selects | left out, and why |
+|---|---|---|
+| `engineering-core` | `superpowers@claude-plugins-official`, Context7 plugin + MCP, your process skills (`verifica-nao-infere`, `peca-pequena`, `stacked-pr`, `handoff`, `continuar`) | `engineering@synced` and `skills-for-real-engineers`: they repeat debug, TDD and code review |
+| `documentation` | synced `docx`/`pdf`/`pptx`/`xlsx`/`docs`, `claude-md-management`, `humanizer-blader`, `knowledge` | |
+| `automation` | `claude-code-setup`, `session-report`, `computer-use`, `browser-mcp` | |
+| `mobile-testing` | `memorydetective` plugin + MCP, `xcode-build-suite`, `video-review` MCP, `video-evidencia` | |
+| `ai-research` | `huggingface-skills` plugin + MCP | Qdrant and SageMaker moved to their own profiles |
+| `vector-search` | `qdrant-skills` | |
+| `ml-cloud` | `sagemaker-ai` plugin + its `aws-mcp` | |
+| `ai-agents` | `orchestration`, `parceiro`, `local-fast`, `local-smart`, `codex` | AWS Agents (enable per project); `agents` is a voice-agent skill, not about agents in general |
+| `security` | `research` MCP (protected security plugins are always on) | |
+| `reverse-engineering` | `reverse-engineering` plugin, `research` MCP | |
+| `observability` | `engineering` MCPs `datadog`, `pagerduty`; `rollout-health` | the `engineering` plugin comes along with its 10 skills |
+| `data-engineering` | `data-engineering` (Airflow, dbt), `bigquery` MCP | AWS Data Analytics and Snowflake: vendor-specific, enable per project |
+| `product` | `product-management` MCPs `linear`, `notion`, `amplitude` | the plugin (8 skills) comes along; only one of its two installs |
+| `research` | `research` MCP, `youdotcom-agent-skills` + `you-research` MCP, synced `deep-research` | |
+
+Not created: `backend` (Firebase, Auth0 and AWS Serverless are independent vendors — enable the
+one a project uses), and `testing`, `mobile-android`, `desktop`, `accessibility`, `performance`,
+`cryptography`, `networking`, `firmware`, `devops` (no component of their own installed, or only
+repeats of other profiles). A profile missing on one account only warns there; a saved config
+that names a removed profile warns `perfil desconhecido` and loses that profile's items.
+
+Resolved sizes (desired config, computed; personal account): full 112 MCP / 635 skills / 68
+plugins; `base` 1 / 9 / 3; `base+engineering-core` 2 / 30 / 5; `base+mobile-core+mobile-testing+engineering-core`
+4 / 67 / 9; `base+security+reverse-engineering` 2 / 10 / 4; `base+ai-research+ai-agents+research` 4 / 40 / 6.
+
+## Redundancy diagnosis (read only)
+
+`amh capabilities redundancy [--json]` and the PWA overview list, never change:
+**proven** duplication (same plugin from two marketplaces; the same MCP endpoint — hash of url or
+command+args — under two ids; byte-identical `SKILL.md`), **possible** overlap (same server or
+skill name with different content; a skill named like a built-in one — CLI only, it needs the
+version's built-in list) and **name collisions** (different ids, same name; never deduplicated).
+Each member shows id, source, owner plugin, version, account and effective state. The catalog
+stores only the hashes, never the endpoint. Measured 2026-12-17: personal 12 proven, 21 possible;
+work 4 proven, 15 possible.
+
+## What the PWA overview shows
+
+Four layers side by side, each number tagged with where it comes from: **available** (measured
+from disk), **selection** (profiles, overrides, shared components, plugin dependencies —
+computed), **resolved** (computed by the resolver, with the reduction against the full
+environment) and **observed** (measured by `amh project verify`, or "não verificado"). The skill
+description figure is an *estimate of skill-description tokens* (characters of the descriptions
+the model may invoke ÷ 4): an upper bound, not the model prefix — this session's own skill list
+showed most skills by name only, without description, so Claude Code trims them past its budget.
+Agents counted are plugin agents only; built-in types and `~/.claude/agents` are not inventoried.
+
+## Free verification: `verify --init-only` rejected (measured)
+
+Question: can `verify` stop at the stream's `init` event and spend no inference? Experiment
+(2026-12-17, Claude Code 2.1.351): a local fake gateway as `ANTHROPIC_BASE_URL` recording every
+request and answering 400, plus a CONNECT proxy as `HTTPS_PROXY` recording hostnames only; empty
+scratch directory; no OpenRouter, nothing reached a provider.
+
+- Full run: init at 6.30 s, first `POST /v1/messages` at 6.31 s; nothing reached the gateway
+  before init.
+- Kill at init (SIGTERM to the process group the moment `init` is read), 3 runs: every run still
+  received `POST /v1/messages` 20–70 ms after the kill — the request is already leaving when init
+  is printed. **Stopping at init does not avoid inference**, so `--init-only` was not added and
+  `verify` is unchanged.
+- Before init the process also opened ~10 TLS tunnels straight to `api.anthropic.com` (paths not
+  visible through CONNECT; inference went to the gateway, so these are not the session's model call).
+- The session's own `init` at full environment: 105 MCP servers, 73–74 plugins, 652 skills, 47
+  agents, 360–373 tools.
+
+A free alternative would be running the verify session against such a local gateway (init is
+emitted with the full counts; the model call fails locally). Not implemented: a custom base URL
+may change what Claude Code exposes (e.g. tool search), so its tool count would need its own
+validation first.
 
 ## Hooks: what can and cannot be turned off
 
@@ -214,3 +314,14 @@ inventory: ~0.15 s for ~700 capabilities.
 - The dashboard does not see a machine's local `policy.json`; what it blocks is shown as active
   there and only blocked at launch on that machine.
 - Codex and Cursor adapters: not implemented.
+- Inventories published before 2026-12-17 lack the corrected names and counts: run
+  `amh capabilities publish` again on each machine/account (the PWA flags it).
+- Per-tool selection inside one MCP (e.g. only the crypto tools of `research`) is not possible.
+
+## Rollback
+
+Each part is its own commit and can be reverted alone with `git revert <sha>`: catalog
+discovery, profiles, redundancy, PWA layers, docs. No project config is migrated or rewritten by
+any of them; reverting the profiles commit leaves saved configs that name a new profile with a
+`perfil desconhecido` warning (they lose those items, nothing else). Republishing the inventory
+after a revert restores the previous names.
