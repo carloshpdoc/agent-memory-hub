@@ -13,6 +13,14 @@ Synced from the claude.ai account (validated on 2.1.341): plugins in <config>/pl
 skills in <config>/skills/synced/<acct>/ (runtime "anthropic-skills:<name>", switched off one by one
 with skillOverrides). claude.ai connectors cannot be listed statically; they come from the last
 observed session (cli `project verify`), cached in observed/<target>.json.
+
+Plugin skills, as Claude Code registers them: the conventional skills/<x>/SKILL.md plus every path in
+`skills` of the plugin.json and of the plugin's entry in its marketplace.json (a path is a skill if it
+holds a SKILL.md, else a folder of skills). Registered name = "<manifest name>:<folder>"; MCP name =
+"plugin:<manifest name>:<server>". Ids keep the install-id name, so saved configs stay valid.
+Vocabulary: installed (installed_plugins.json) -> discovered (a SKILL.md on disk) -> registered (an
+item here; a SKILL.md no rule registers is only counted, components.skill_md_unregistered) ->
+selected (profiles/overrides) -> resolved (resolver.resolve) -> observed (`project verify`).
 """
 import glob
 import hashlib
@@ -60,14 +68,34 @@ def _load(path, default=None, strict=False, tries=3):
             time.sleep(0.1)
 
 
-def _frontmatter_desc(skill_dir):
+def _frontmatter(skill_dir):
+    """{name, description (inteira), disable-model-invocation} do cabeçalho do SKILL.md. Aceita descrição em
+    bloco YAML (`description: >` seguida de linhas recuadas)."""
     try:
         with open(os.path.join(skill_dir, "SKILL.md"), encoding="utf-8") as f:
-            head = f.read(4000)
+            head = f.read(8000)
     except OSError:
-        return ""
-    m = re.search(r"^description:\s*(.+)$", head, re.MULTILINE)
-    return (m.group(1).strip().strip("\"'") if m else "")[:MAX_DESC]
+        return {}
+    m = re.match(r"^---\s*\n(.*?)\n---", head, re.DOTALL)
+    lines, out, i = (m.group(1) if m else head).splitlines(), {}, 0
+    while i < len(lines):
+        km = re.match(r"^([A-Za-z_-]+):\s*(.*)$", lines[i])
+        i += 1
+        if not km:
+            continue
+        key, val = km.group(1), km.group(2).strip()
+        if val in (">", "|", ">-", "|-", ">+", "|+"):
+            block = []
+            while i < len(lines) and (lines[i].startswith((" ", "\t")) or not lines[i].strip()):
+                block.append(lines[i].strip())
+                i += 1
+            val = " ".join(x for x in block if x)
+        out.setdefault(key, val.strip("\"'"))
+    return out
+
+
+def _frontmatter_desc(skill_dir):
+    return _frontmatter(skill_dir).get("description", "")[:MAX_DESC]
 
 
 def _mcp_requirements(cfg, which=shutil.which):
@@ -111,21 +139,103 @@ def _mcp_items(servers, source, which, skipped):
     return out
 
 
-def _skills_in(base, source, plugin=None, prefix="", skipped=None):
+def _skills_in(base, source, plugin=None, prefix="", skipped=None, id_prefix=None, registered_by=None):
     out = []
     for d in sorted(glob.glob(os.path.join(base, "*"))):
-        name = os.path.basename(d)
-        if not os.path.isfile(os.path.join(d, "SKILL.md")):
-            continue          # pasta sem SKILL.md não é skill (ex.: skills/synced, a pasta da conta)
-        if not NAME_RE.match(name):
-            if skipped is not None:
-                skipped.append({"what": f"skill {name[:60]}", "why": "nome inválido"})
-            continue
-        rt = f"{prefix}{name}"
-        cid = f"skill:plugin:{prefix}{name}" if plugin else f"skill:{source}:{name}"
-        out.append(_item(cid, "skill", source, rt, plugin=plugin, description=_frontmatter_desc(d),
-                         symlink=os.path.islink(d)))
+        it = _skill_at(d, os.path.basename(d), source, plugin, prefix, skipped, id_prefix, registered_by)
+        if it:
+            out.append(it)
     return out
+
+
+def _skill_at(d, name, source, plugin=None, prefix="", skipped=None, id_prefix=None, registered_by=None):
+    """A skill na pasta d (que tem SKILL.md), registrada como <prefix><name>. O id usa id_prefix (o nome do
+    id de instalação, estável para as configs já salvas); o nome é o que o Claude Code registra."""
+    if not os.path.isfile(os.path.join(d, "SKILL.md")):
+        return None           # pasta sem SKILL.md não é skill (ex.: skills/synced, a pasta da conta)
+    if not NAME_RE.match(name):
+        if skipped is not None:
+            skipped.append({"what": f"skill {name[:60]}", "why": "nome inválido"})
+        return None
+    rt = f"{prefix}{name}"
+    cid = f"skill:plugin:{id_prefix if id_prefix is not None else prefix}{name}" if plugin else f"skill:{source}:{name}"
+    fm = _frontmatter(d)
+    extra = {"registered_by": registered_by} if registered_by else {}
+    # disable-model-invocation: só o comando de barra; a descrição não vai para o contexto do modelo
+    return _item(cid, "skill", source, rt, plugin=plugin, description=fm.get("description", "")[:MAX_DESC],
+                 description_len=len(fm.get("description", "")),
+                 model_invocable=str(fm.get("disable-model-invocation", "")).lower() != "true",
+                 symlink=os.path.islink(d), **extra)
+
+
+def _frontmatter_name(skill_dir):
+    return _frontmatter(skill_dir).get("name", "")
+
+
+def _marketplace_entry(config_dir, pid, path):
+    """A entrada do plugin no marketplace.json do marketplace de onde ele veio (ou None). Ela também
+    funciona como manifesto: um plugin sem plugin.json declara ali as pastas das skills."""
+    name, _, market = pid.partition("@")
+    known = _load(os.path.join(config_dir, "plugins", "known_marketplaces.json"), {}) or {}
+    loc = (known.get(market) or {}).get("installLocation") if isinstance(known.get(market), dict) else None
+    cands = [os.path.join(loc, ".claude-plugin", "marketplace.json")] if loc else []
+    cands += [os.path.join(config_dir, "plugins", "marketplaces", market, ".claude-plugin", "marketplace.json"),
+              os.path.join(path, ".claude-plugin", "marketplace.json")]
+    for c in cands:
+        m = _load(c, None)
+        if isinstance(m, dict) and isinstance(m.get("plugins"), list):
+            hit = next((p for p in m["plugins"] if isinstance(p, dict) and p.get("name") == name), None)
+            if hit is not None:
+                return hit
+    return None
+
+
+def _as_list(v):
+    return [v] if isinstance(v, str) else [x for x in (v or []) if isinstance(x, str)] if isinstance(v, list) else []
+
+
+def _plugin_skills(path, pname, rt, pid, skipped, entry=None):
+    """Skills REGISTRADAS de um plugin, como o Claude Code faz: a pasta convencional skills/<x>/SKILL.md
+    mais os caminhos declarados em `skills` do plugin.json e da entrada do marketplace.json (cada caminho
+    é uma skill, se tem SKILL.md, ou uma pasta de skills). Nome registrado = <manifesto>:<pasta>.
+    Devolve (skills, contagem por origem, SKILL.md achados no disco que nenhuma regra registra)."""
+    pj = _load(os.path.join(path, ".claude-plugin", "plugin.json"), {}) or {}
+    out, by_dir, origin = [], set(), {}
+
+    def add(d, name, how):
+        real = os.path.realpath(d)
+        if real in by_dir:
+            return
+        it = _skill_at(d, name, "plugin", plugin=pid, prefix=f"{rt}:", skipped=skipped, id_prefix=f"{pname}:",
+                       registered_by=how)
+        if it:
+            by_dir.add(real)
+            out.append(it)
+            origin[how] = origin.get(how, 0) + 1
+
+    for d in sorted(glob.glob(os.path.join(path, "skills", "*"))):
+        add(d, os.path.basename(d), "convenção")
+    root = os.path.realpath(path)
+    for how, decl in (("plugin.json", pj.get("skills") if isinstance(pj, dict) else None),
+                      ("marketplace.json", (entry or {}).get("skills"))):
+        for rel in _as_list(decl):
+            d = os.path.realpath(os.path.join(path, rel))
+            if d != root and not d.startswith(root + os.sep):
+                skipped.append({"what": f"skills de {pid}: {rel[:60]}", "why": "caminho fora do plugin"})
+                continue
+            if os.path.isfile(os.path.join(d, "SKILL.md")):
+                add(d, (_frontmatter_name(d) or rt) if d == root else os.path.basename(d), how)
+            elif os.path.isdir(d):
+                for sub in sorted(glob.glob(os.path.join(d, "*"))):
+                    add(sub, os.path.basename(sub), how)
+            else:
+                skipped.append({"what": f"skills de {pid}: {rel[:60]}", "why": "caminho declarado não existe"})
+    on_disk = 0
+    for dp, dns, fns in os.walk(path):
+        dns[:] = [x for x in dns if x not in (".git", "node_modules")]
+        if "SKILL.md" in fns and os.path.realpath(dp) not in by_dir:
+            on_disk += 1
+    return out, origin, on_disk
 
 
 def _plugin_mcp(path):
@@ -138,31 +248,45 @@ def _plugin_mcp(path):
     return raw.get("mcpServers", raw) if isinstance(raw.get("mcpServers", raw), dict) else {}
 
 
-def _plugin_items(pid, scope, path, version, enabled, which, skipped, source="plugin"):
-    """O plugin e o que ele traz: skills, MCPs e (se tiver) seus hooks — todos amarrados a ele."""
+def _runtime_name(path, pname, entry=None):
+    """Nome com que o Claude Code registra o plugin (prefixo das skills e dos MCPs): o `name` do
+    plugin.json, senão o da entrada do marketplace, senão o do id de instalação."""
+    pj = _load(os.path.join(path, ".claude-plugin", "plugin.json"), {}) or {}
+    for cand in (pj.get("name") if isinstance(pj, dict) else None, (entry or {}).get("name")):
+        if isinstance(cand, str) and NAME_RE.match(cand) and ":" not in cand:
+            return cand
+    return pname
+
+
+def _plugin_items(pid, scope, path, version, enabled, which, skipped, source="plugin", entry=None):
+    """O plugin e o que ele traz: skills, MCPs e (se tiver) seus hooks — todos amarrados a ele.
+    Ids usam o nome do id de instalação (estável); nomes, o do manifesto (o que a sessão mostra)."""
     pname = pid.split("@", 1)[0]
-    sk = _skills_in(os.path.join(path, "skills"), "plugin", plugin=pid, prefix=f"{pname}:", skipped=skipped)
+    rt = _runtime_name(path, pname, entry)
+    sk, origin, unregistered = _plugin_skills(path, pname, rt, pid, skipped, entry)
     for wf in sorted(glob.glob(os.path.join(path, "workflows", "*.js")) + glob.glob(os.path.join(path, "workflows", "*.md"))):
         stem = os.path.splitext(os.path.basename(wf))[0]   # o Claude Code expõe workflow de plugin como skill
         if NAME_RE.match(stem):
-            sk.append(_item(f"skill:plugin:{pname}:{stem}", "skill", "plugin", f"{pname}:{stem}", plugin=pid,
-                            description="workflow do plugin (aparece como skill)"))
+            sk.append(_item(f"skill:plugin:{pname}:{stem}", "skill", "plugin", f"{rt}:{stem}", plugin=pid,
+                            description="workflow do plugin (aparece como skill)", registered_by="workflow"))
+            origin["workflow"] = origin.get("workflow", 0) + 1
     mc = []
     for sname, cfg in sorted(_plugin_mcp(path).items()):
         if not isinstance(cfg, dict):
             skipped.append({"what": f"mcp de {pid}: {str(sname)[:60]}", "why": "config inválida"})
             continue
         transport, missing, secrets = _mcp_requirements(cfg, which)
-        mc.append(_item(f"mcp:plugin:{pname}:{sname}", "mcp", "plugin", f"plugin:{pname}:{sname}", plugin=pid,
+        mc.append(_item(f"mcp:plugin:{pname}:{sname}", "mcp", "plugin", f"plugin:{rt}:{sname}", plugin=pid,
                         transport=transport, missing=missing, secret_keys=secrets))
     has_hooks = os.path.isfile(os.path.join(path, "hooks", "hooks.json"))
     hk = [_item(f"hook:plugin:{pid}", "hook", "plugin", f"hooks de {pid}", plugin=pid,
                 description="hooks do plugin: rodam enquanto o plugin estiver ligado")] if has_hooks else []
     comps = {"skills": [x["name"] for x in sk], "mcp": [x["name"] for x in mc], "hooks": has_hooks,
              "agents": len(glob.glob(os.path.join(path, "agents", "*.md"))),
-             "commands": len(glob.glob(os.path.join(path, "commands", "*.md")))}
+             "commands": len(glob.glob(os.path.join(path, "commands", "*.md"))),
+             "skills_by": origin, "skill_md_unregistered": unregistered}
     return [_item(f"plugin:{pid}", "plugin", scope, pid, version=version, enabled_globally=enabled,
-                  components=comps, origin=source)] + sk + mc + hk
+                  components=comps, origin=source, runtime_name=rt)] + sk + mc + hk
 
 
 def _plugins(config_dir, settings, project_dir, which, skipped):
@@ -181,8 +305,9 @@ def _plugins(config_dir, settings, project_dir, which, skipped):
             if "@" not in pid:
                 skipped.append({"what": f"plugin {pid[:60]}", "why": "id sem @marketplace"})
             continue          # instalado só para outro projeto: não é deste
-        items += _plugin_items(pid, inst.get("scope", "user"), inst.get("installPath", ""), inst.get("version"),
-                               bool(enabled.get(pid)), which, skipped)
+        path = inst.get("installPath", "")
+        items += _plugin_items(pid, inst.get("scope", "user"), path, inst.get("version"), bool(enabled.get(pid)),
+                               which, skipped, entry=_marketplace_entry(config_dir, pid, path))
     return items
 
 
