@@ -25,6 +25,13 @@ def _skill(base, name, desc="d"):
     _w(os.path.join(base, name, "SKILL.md"), f"---\nname: {name}\ndescription: {desc}\n---\nbody\n")
 
 
+@pytest.fixture(autouse=True)
+def _no_parent_launch(monkeypatch):
+    # a suíte pode rodar dentro de uma sessão aberta pelo launcher (AMH_LAUNCH_DEPTH=1 herdado)
+    monkeypatch.delenv("AMH_LAUNCH_DEPTH", raising=False)
+    monkeypatch.delenv("AMH_LAUNCH", raising=False)
+
+
 @pytest.fixture
 def env(tmp_path):
     """Uma conta Claude falsa (~/.claude-like), dois plugins, um projeto com .mcp.json e skill."""
