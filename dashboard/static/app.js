@@ -391,17 +391,19 @@ async function loadSync(force) {
       KIND_ORDER.indexOf(a.kind) - KIND_ORDER.indexOf(b.kind) || a.machine.localeCompare(b.machine));
     const total = pendingGroups.reduce((n, g) => n + g.items.length, 0);
     const groupHtml = (g) => {
-      const ids = g.items.map((i) => i.id).join(',');
       return `<div class="card"><h3>${KIND_TITLE[g.kind] || esc(g.kind)} → <span class="mono">${targetLabel(g.machine)}</span>
           <span class="pill warn">${g.items.length}</span>
           <span class="actions" style="margin-left:auto">
-            <button class="approve" data-sync-bulk="${ids}" data-machine="${esc(g.machine)}" data-status="approved">Aprovar todas</button>
-            <button class="reject" data-sync-bulk="${ids}" data-machine="${esc(g.machine)}" data-status="rejected">Rejeitar todas</button>
+            <label class="sync-allbox"><input type="checkbox" class="sync-all"> todas</label>
+            <button class="approve" data-sync-sel data-machine="${esc(g.machine)}" data-status="approved">Aprovar selecionadas</button>
+            <button class="reject" data-sync-sel data-machine="${esc(g.machine)}" data-status="rejected">Rejeitar selecionadas</button>
           </span></h3>
-        <div class="list">${g.items.map((i) => `<div class="sync-row">${syncSummary(i)}
-            ${i.retired_at ? '<span class="pill bad">removido na origem</span>' : ''}
-            <a href="#" data-sync-view="${i.id}" style="font-size:12px">ver</a>
+        <div class="list">${g.items.map((i) => `<div class="sync-row">
+            <label class="sync-pick"><input type="checkbox" class="sync-cb" value="${i.id}">
+              <span class="sync-text">${syncSummary(i)}
+                ${i.retired_at ? '<span class="pill bad">removido na origem</span>' : ''}</span></label>
             <span class="actions">
+              <a href="#" data-sync-view="${i.id}" style="font-size:12px">ver</a>
               <button class="approve" data-sync="${i.id}" data-machine="${esc(g.machine)}" data-status="approved">Aprovar</button>
               <button class="reject" data-sync="${i.id}" data-machine="${esc(g.machine)}" data-status="rejected">Rejeitar</button>
             </span></div>`).join('')}</div></div>`;
@@ -432,13 +434,21 @@ document.addEventListener('click', async (e) => {
   } catch (err) { btn.disabled = false; handleError(err, null); alertInline(btn, err.message); }
 });
 
+document.addEventListener('change', (e) => {
+  const cb = e.target.closest('.sync-all');
+  if (!cb) return;
+  cb.closest('.card').querySelectorAll('.sync-cb').forEach((c) => { c.checked = cb.checked; });
+});
+
 document.addEventListener('click', async (e) => {
-  const btn = e.target.closest('[data-sync-bulk]');
+  const btn = e.target.closest('[data-sync-sel]');
   if (!btn) return;
+  const ids = [...btn.closest('.card').querySelectorAll('.sync-cb:checked')].map((c) => c.value);
+  if (!ids.length) { alertInline(btn, 'marque ao menos uma'); return; }
   btn.disabled = true;
   try {
     await api('/api/sync/bulk', { method: 'POST', body: JSON.stringify({
-      item_ids: btn.dataset.syncBulk.split(','), machine: btn.dataset.machine, status: btn.dataset.status }) });
+      item_ids: ids, machine: btn.dataset.machine, status: btn.dataset.status }) });
     state.sync = null;
     loadSync(true);
   } catch (err) { btn.disabled = false; handleError(err, null); alertInline(btn, err.message); }
@@ -486,7 +496,7 @@ async function loadProcedures(force) {
         <button data-promote="pending">Voltar a pendente</button>
         <span id="proc-count" class="muted"></span>
       </div>
-      <div id="proc-list"></div>
+      <div id="proc-list" class="proc-list"></div>
       <p class="muted" style="font-size:12px;margin-top:16px">Aprovar aqui grava a decisão; o arquivo da skill nasce quando a máquina rodar <span class="mono">amh skills --approved --write</span>, e aí a aba Sincronização propaga para as outras.</p>`;
 
     const render = () => {
@@ -495,10 +505,11 @@ async function loadProcedures(force) {
         && (!st || r.promotion === st) && (!q || (r.fact || '').toLowerCase().includes(q)));
       $('#proc-count').textContent = `${shown.length} de ${rows.length}`;
       $('#proc-list').innerHTML = shown.length ? shown.map((r) => {
-        const pill = r.promotion === 'pending' ? '' : `<span class="pill ${r.promotion === 'approved' ? 'ok' : 'warn'}">${PROMO_PILL[r.promotion]}</span>`;
-        return `<label class="proc-row"><input type="checkbox" class="proc-cb" value="${esc(r.id)}">
+        const pill = r.promotion === 'pending' ? '' : `<span class="pill ${r.promotion === 'approved' ? 'ok' : 'bad'}">${PROMO_PILL[r.promotion]}</span>`;
+        const cls = r.promotion === 'approved' ? ' is-approved' : r.promotion === 'rejected' ? ' is-rejected' : '';
+        return `<label class="proc-row${cls}"><input type="checkbox" class="proc-cb" value="${esc(r.id)}">
           <span class="proc-text">${esc(r.fact)}</span>
-          <span class="meta"><span>${esc(r.scope || 'global')}</span>${pill}</span></label>`;
+          <span class="meta"><span class="pill">${esc(r.scope || 'global')}</span>${pill}</span></label>`;
       }).join('') : '<div class="empty">Nenhum procedimento com esses filtros.</div>';
       $('#proc-all').checked = false;
     };
