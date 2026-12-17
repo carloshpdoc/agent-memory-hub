@@ -177,6 +177,10 @@ def _dependencies(items, dec, want, warnings):
             dec[cid] = {"state": "disabled", "reasons": dec[cid]["reasons"] + [
                 f"conflito: o plugin {pid} foi desabilitado explicitamente"]}
             warnings.append(f"{cid} pede o plugin {pid}, que está desabilitado explicitamente")
+        elif pd["state"] == "disabled" and pd["reasons"][0].startswith("protegido") and not mandatory:
+            dec[cid] = {"state": "disabled", "reasons": dec[cid]["reasons"] + [
+                f"o plugin {pid} é protegido e está desligado na config global"]}
+            warnings.append(f"{cid} pede o plugin protegido {pid}, desligado na config global: segue desligado")
         elif pd["state"] in ("disabled",):
             dec[pkey] = {"state": "enabled", "reasons": [f"necessário para {cid}"]}
     for cid, it in items.items():

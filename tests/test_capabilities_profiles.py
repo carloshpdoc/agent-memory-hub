@@ -107,6 +107,18 @@ def test_protected_plugin_follows_global_config_whatever_the_profile(inv):
     assert r["decisions"]["plugin:claude-security@dir"]["state"] == "enabled"
 
 
+def test_component_of_protected_plugin_disabled_globally_does_not_turn_it_on(inv):
+    # Bug: _dependencies ligava o plugin dono de qualquer componente pedido, inclusive o protegido
+    # desligado na config global; protegido segue a config global nos dois sentidos.
+    off = [i for i in inv if i["id"] != "plugin:claude-security@dir"] + [
+        _plugin("claude-security@dir", on=False),
+        _it("skill:plugin:claude-security:scan", "skill", "claude-security:scan", plugin="claude-security@dir")]
+    r = _res(off, enable=["skill:plugin:claude-security:scan"])
+    assert r["decisions"]["plugin:claude-security@dir"]["state"] == "disabled"
+    assert r["decisions"]["skill:plugin:claude-security:scan"]["state"] == "disabled"
+    assert any("protegido" in w for w in r["warnings"])
+
+
 def test_project_override_beats_profile(inv):
     r = _res(inv, ["engineering-core"], disable=["skill:user:handoff"], enable=["plugin:reverse-engineering@dir"])
     assert "handoff" in r["effective"]["skills_off"]
