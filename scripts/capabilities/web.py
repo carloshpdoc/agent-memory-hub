@@ -8,7 +8,7 @@ the approved revision up on its next `amh launch`.
 """
 import re
 
-from capabilities import claude_adapter, model, repo, resolver
+from capabilities import claude_adapter, model, redundancy, repo, resolver
 
 NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._/@:|-]{0,240}$")
 POLICY_NOTE = ("a política local de cada máquina (policy.json) não chega ao dashboard: o que ela bloqueia"
@@ -69,10 +69,11 @@ def project_view(rp, name, target=None):
     if observed is not None:
         approved_rev = (doc.get("approved") or {}).get("revision")
         observed = {**observed, "current": observed.get("revision") == approved_rev, "approved_revision": approved_rev}
+    found = redundancy.diagnose(inv, (res["draft"] or {}).get("decisions"), account=target)
     return {"doc": doc, "item_hash": meta.get("item_hash"), "targets": targets, "target": target,
             "inventory_updated": (inv_meta or {}).get("source"), "inventory": inv,
             "resolution": res, "diff": model.diff(doc.get("approved"), doc["draft"]), "observed": observed,
-            "notes": [POLICY_NOTE]}
+            "redundancy": {"summary": redundancy.summary(found), "findings": found}, "notes": [POLICY_NOTE]}
 
 
 def preview(rp, body):

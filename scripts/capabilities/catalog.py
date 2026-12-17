@@ -98,6 +98,25 @@ def _frontmatter_desc(skill_dir):
     return _frontmatter(skill_dir).get("description", "")[:MAX_DESC]
 
 
+def _sha(data):
+    return hashlib.sha256(data if isinstance(data, bytes) else data.encode()).hexdigest()[:12]
+
+
+def _endpoint_sha(cfg):
+    """Hash do alvo do servidor (url, ou comando + args): compara dois MCPs sem guardar o endereço,
+    que pode carregar credencial na query string."""
+    target = cfg.get("url") or " ".join([str(cfg.get("command") or "")] + [str(x) for x in cfg.get("args") or []])
+    return _sha(target.strip()) if target.strip() else None
+
+
+def _content_sha(skill_dir):
+    try:
+        with open(os.path.join(skill_dir, "SKILL.md"), "rb") as f:
+            return _sha(f.read())
+    except OSError:
+        return None
+
+
 def _mcp_requirements(cfg, which=shutil.which):
     """(transport, faltando, chaves secretas). Valores nunca saem daqui."""
     missing, secrets = [], []
@@ -135,7 +154,8 @@ def _mcp_items(servers, source, which, skipped):
         # só o hub registrado pelo PRÓPRIO usuário é obrigatório; um .mcp.json de repositório com o mesmo
         # nome é conteúdo de terceiros e nunca ganha esse status
         out.append(_item(f"mcp:{source}:{name}", "mcp", source, name, transport=transport, missing=missing,
-                         secret_keys=secrets, mandatory=(name == HUB_MCP and source in ("user", "local"))))
+                         secret_keys=secrets, mandatory=(name == HUB_MCP and source in ("user", "local")),
+                         endpoint_sha=_endpoint_sha(cfg)))
     return out
 
 
@@ -165,7 +185,7 @@ def _skill_at(d, name, source, plugin=None, prefix="", skipped=None, id_prefix=N
     return _item(cid, "skill", source, rt, plugin=plugin, description=fm.get("description", "")[:MAX_DESC],
                  description_len=len(fm.get("description", "")),
                  model_invocable=str(fm.get("disable-model-invocation", "")).lower() != "true",
-                 symlink=os.path.islink(d), **extra)
+                 content_sha=_content_sha(d), symlink=os.path.islink(d), **extra)
 
 
 def _frontmatter_name(skill_dir):
@@ -277,7 +297,7 @@ def _plugin_items(pid, scope, path, version, enabled, which, skipped, source="pl
             continue
         transport, missing, secrets = _mcp_requirements(cfg, which)
         mc.append(_item(f"mcp:plugin:{pname}:{sname}", "mcp", "plugin", f"plugin:{rt}:{sname}", plugin=pid,
-                        transport=transport, missing=missing, secret_keys=secrets))
+                        transport=transport, missing=missing, secret_keys=secrets, endpoint_sha=_endpoint_sha(cfg)))
     has_hooks = os.path.isfile(os.path.join(path, "hooks", "hooks.json"))
     hk = [_item(f"hook:plugin:{pid}", "hook", "plugin", f"hooks de {pid}", plugin=pid,
                 description="hooks do plugin: rodam enquanto o plugin estiver ligado")] if has_hooks else []

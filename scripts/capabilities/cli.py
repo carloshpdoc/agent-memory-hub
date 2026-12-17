@@ -33,7 +33,7 @@ import time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.dirname(HERE))                         # scripts/
-from capabilities import catalog, claude_adapter, identity, model, repo, resolver  # noqa: E402
+from capabilities import catalog, claude_adapter, identity, model, redundancy, repo, resolver  # noqa: E402
 
 KIND_FLAGS = (("mcp", "mcp"), ("skill", "skill"), ("hook", "hook"), ("plugin", "plugin"))
 # `claude <subcomando>` não abre sessão: vai direto ao binário. Lista do `claude --help` medida na
@@ -224,6 +224,20 @@ def cmd_capabilities(a):
             ctx.repo.save_project(ctx.name, model.new_project(ctx.project, ctx.account, os.path.basename(ctx.root)), None)
         print(f"publicado para o PWA: {ctx.target} ({len(account)} da conta) + {ctx.project} ({len(proj)} do projeto)"
               + (f"; {len(ctx.skipped)} ignorado(s)" if ctx.skipped else ""))
+        return 0
+    if a.action == "redundancy":     # só leitura: nada é removido, desligado nem passa por merge
+        found = redundancy.diagnose(ctx.inventory, account=ctx.account, builtin_skills=_BUILTIN_20)
+        if a.json:
+            print(json.dumps({"summary": redundancy.summary(found), "findings": found}, indent=2, ensure_ascii=False))
+            return 0
+        for f in found:
+            print(f"{f['level']:9} {f['kind']:20} {f['why']}")
+            for m in f["members"]:
+                print(f"    {m['id']}  [{m['source']}{' · ' + m['plugin'] if m['plugin'] else ''}"
+                      f"{' · v' + str(m['version']) if m['version'] else ''}]")
+        s = redundancy.summary(found)
+        print(f"{s['proven']} duplicação(ões) comprovada(s), {s['possible']} sobreposição(ões) possível(is),"
+              f" {s['collision']} colisão(ões) de nome ({ctx.target}) — nada foi alterado")
         return 0
     items = [i for i in ctx.inventory if not a.kind or i["kind"] == a.kind]
     if a.action == "inspect":
@@ -632,7 +646,7 @@ def parser():
         p.add_argument("--dir", help="diretório do projeto (padrão: o atual)")
         return p
     c = common(sub.add_parser("capabilities"))
-    c.add_argument("action", choices=("list", "inspect", "publish"))
+    c.add_argument("action", choices=("list", "inspect", "publish", "redundancy"))
     c.add_argument("name", nargs="?")
     c.add_argument("--kind", choices=("mcp", "skill", "plugin", "hook"))
     c.add_argument("--json", action="store_true")
