@@ -13,11 +13,14 @@ EnvironmentFile=/opt/amh-dashboard/.env
 ExecStart=/opt/amh-dashboard/.venv/bin/uvicorn app:app --host 127.0.0.1 --port 8095 --proxy-headers
 Restart=on-failure
 RestartSec=3
-# Hardening basico (o app so le do Supabase; nao escreve em disco)
+# Hardening basico: disco todo somente leitura, exceto o StateDirectory
+# (/var/lib/amh-dashboard, 0700) onde a aba Capacidades guarda o cache assinado.
 NoNewPrivileges=true
 PrivateTmp=true
 ProtectSystem=strict
 ProtectHome=true
+StateDirectory=amh-dashboard
+StateDirectoryMode=0700
 
 [Install]
 WantedBy=multi-user.target

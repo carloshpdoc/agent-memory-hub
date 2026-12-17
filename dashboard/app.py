@@ -249,7 +249,9 @@ def recall():
 
 
 # ---- Capacidades por projeto (scripts/capabilities; a lógica fica em capabilities/web.py) ----
-CAPS_HOME = os.path.expanduser("~/.cache/amh-dashboard-caps")   # privado do usuário do serviço (0700)
+# No servidor o disco é somente leitura (ProtectSystem=strict); o systemd exporta STATE_DIRECTORY.
+CAPS_HOME = os.path.join(os.environ["STATE_DIRECTORY"], "caps") if os.environ.get("STATE_DIRECTORY") \
+    else os.path.expanduser("~/.cache/amh-dashboard-caps")      # privado do usuário do serviço (0700)
 
 
 def _caps():
