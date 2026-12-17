@@ -137,6 +137,15 @@ the model may invoke ÷ 4): an upper bound, not the model prefix — this sessio
 showed most skills by name only, without description, so Claude Code trims them past its budget.
 Agents counted are plugin agents only; built-in types and `~/.claude/agents` are not inventoried.
 
+Screenshots (real plugin inventory of one personal machine, scratch database, draft project; no
+secrets — 2026-12-17):
+
+| Layers, with provenance tags | Selection, dependencies, observed, protected |
+|---|---|
+| ![layers](demo/capabilities-layers.jpg) | ![selection](demo/capabilities-selection.jpg) |
+| **Redundancy diagnosis (read-only)** | **Plugin skills found through `marketplace.json`** |
+| ![redundancy](demo/capabilities-redundancy.jpg) | ![manifest skills](demo/capabilities-manifest-skills.jpg) |
+
 ## Free verification: `verify --init-only` rejected (measured)
 
 Question: can `verify` stop at the stream's `init` event and spend no inference? Experiment
