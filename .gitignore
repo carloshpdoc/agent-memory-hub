@@ -55,3 +55,6 @@ guard.json
 
 # eval de resultado: casos e respostas citam as sessões
 eval-results/
+
+# Supabase CLI cache
+supabase/.temp/
