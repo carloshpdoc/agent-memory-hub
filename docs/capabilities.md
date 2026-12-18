@@ -358,6 +358,20 @@ Token counts with a local model's tokenizer (not Claude's; relative only): 44.3k
   behaviour measured; the fake gateway reports zero usage, so token and cost figures are
   estimates; bytes are measured, tokens only with a non-Claude tokenizer; one machine, one day.
 
+Decisions kept as the project's final configuration (rev 2, hybrid):
+
+- `token-efficiency` enabled by project override (profiles unchanged).
+- The MongoDB plugin MCP disabled by project override: the project does not use MongoDB; this also
+  drops the plugin's skills. The `database` profile is unchanged.
+- Both Supabase servers kept: the user-scope one (one project, authenticated, the one in use) and
+  the plugin one (whole account, not authenticated). The plugin one cannot be turned off alone
+  (see Backlog).
+- The tmux status sidebar plugin and the Codex plugin stay off in this project, by choice; the
+  Codex CLI itself is unaffected. Memory, security hooks, project skills and Context7 stay on.
+- Validated after rev 2 with the fake gateway (native and `claude-switch`): rev line, skill
+  present, no MongoDB skills, protected plugins loaded, global hooks ran, 14 tools sent (2 MCP),
+  first request 146 KB native / 121 KB through `claude-switch`.
+
 ## Limitations
 
 - Plugin skills only toggle with their plugin; global hooks never toggle per project.
@@ -379,6 +393,23 @@ Token counts with a local model's tokenizer (not Claude's; relative only): 44.3k
 - Inventories published before 2026-12-17 lack the corrected names and counts: run
   `amh capabilities publish` again on each machine/account (the PWA flags it).
 - Per-tool selection inside one MCP (e.g. only the crypto tools of `research`) is not possible.
+
+## Backlog (documented, not implemented)
+
+- **Bug — inventory discovery of plugin MCP servers declared by file reference.** When a plugin's
+  `plugin.json` sets `mcpServers` to a path (e.g. `"./agents/claude/.mcp.json"`) instead of an
+  object, the catalog finds no server, so the MCP is invisible to profiles, overrides and the
+  PWA, and it starts whenever the plugin is on. Regression case: the Supabase plugin (0.1.17),
+  whose server (whole-account scope) can today only be turned off with the plugin and its skills.
+  Goal: list every plugin MCP and control each one individually while keeping the plugin's
+  skills.
+- **Strict mode keeps no plugin MCP servers.** `--strict-mcp-config` ignores every source except
+  the generated `mcp.json`, and the adapter writes only user/local-scope servers there, so
+  selected plugin servers (and claude.ai connectors) do not start; `amh launch` only warns.
+  To evaluate: a strict mode that loads exactly the selected servers whatever their origin,
+  without copying repository `.mcp.json` servers past the trust prompt or weakening other checks.
+- **Roadmap:** capabilities adapter for Codex; capabilities adapter for Hermes; capabilities
+  management for sessions started by the agent console app over ACP.
 
 ## Rollback
 
