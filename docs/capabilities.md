@@ -316,6 +316,48 @@ counted; these are short `-p` sessions sampled every 0.25 s until exit; long int
 were not measured. `claude` itself: ~273 MiB configured vs ~311 MiB baseline. Resolver +
 inventory: ~0.15 s for ~700 capabilities.
 
+## Pilot (2026-12-17, Claude Code 2.1.352, one project, personal account)
+
+Profiles `base` + `engineering-core` + `database` + `learning`, hybrid, approved as rev 1; rev 2
+added one skill by override and turned off one unused plugin MCP. Measured with a fake
+Anthropic-compatible gateway that answers a valid `ok` stream (no inference reaches a provider),
+the same synthetic prompt, the parent session's `CLAUDE_CODE_*`/`AMH_*` variables removed, 3
+interleaved runs per case. Medians:
+
+| | A: no selection | B: hybrid | C: strict (same selection) |
+|---|---|---|---|
+| MCP servers / plugins / skills at init (`-p`) | 105 / 74 / 654 | 17 / 14 / 61 | 2 / 14 / 61 |
+| First request, `-p` | 185 KB | 151 KB (−18%) | 129 KB (−30%) |
+| First request, interactive | 232 KB | 166 KB (−28%) | 183 KB (−21%) |
+| Skills list in the request (`-p`) | 92 KB | 61 KB | 47 KB |
+| Time to init (`-p`) | 6.7 s | 3.0 s | 1.0 s |
+| CPU of the process tree (`-p`) | 21.4 s | 1.4 s | 1.1 s |
+| Peak summed RSS (`-p`) | 3.0 GiB | 0.35 GiB | 0.40 GiB |
+
+Token counts with a local model's tokenizer (not Claude's; relative only): 44.3k / 34.4k / 29.2k.
+
+- **Hybrid vs strict.** Hybrid denies unselected servers but keeps the claude.ai connectors (12 of
+  the 17 servers above; their tools stay deferred behind tool search). Strict loads only the
+  selected user/local-scope servers: plugin MCP servers and connectors never start, even when the
+  resolver selected them (`amh launch` warns about each one). That is the gap between what the
+  resolver selects and what a strict session shows.
+- **Artifact.** In interactive sessions without the artifacts MCP server, Claude Code adds a
+  built-in `Artifact` tool of ~38 KB. That is why interactive strict is larger than interactive
+  hybrid. Prefer hybrid by default; strict where isolation matters more than size.
+- **Tool search.** A request with all tools inlined (388 tools, ~880 KB) appears only after the
+  gateway answers 400: Claude Code drops beta headers step by step, then sends every tool without
+  tool search, then repeats on a fallback model. With a valid response there is one request with
+  tool search. Through `claude-switch`, Claude Code still uses tool search with local and
+  OpenRouter model ids, and an isolated LLM Switch instance (own `--dir`/`--porta`, fake
+  upstreams) forwards `/messages`, tools, `defer_loading` and the beta header unchanged (the
+  OpenRouter route adds only its `provider` field).
+- **Launchers validated.** Native `claude` (rev line + init counts), `claude-switch` with a local
+  model (real local inference, end to end), `claude-switch` with an OpenRouter model id against an
+  isolated test destination (no OpenRouter call). Codex and Hermes: see Limitations.
+- **Limits of the synthetic tests.** One short prompt, no tool calls, no long sessions, no cache
+  behaviour measured; the fake gateway reports zero usage, so token and cost figures are
+  estimates; bytes are measured, tokens only with a non-Claude tokenizer; one machine, one day.
+
 ## Limitations
 
 - Plugin skills only toggle with their plugin; global hooks never toggle per project.
@@ -323,6 +365,17 @@ inventory: ~0.15 s for ~700 capabilities.
 - The dashboard does not see a machine's local `policy.json`; what it blocks is shown as active
   there and only blocked at launch on that machine.
 - Codex and Cursor adapters: not implemented.
+- Launchers: `claude-switch` (LLM Switch) ends in `amh launch claude`, so the approved selection
+  applies with local and OpenRouter models (validated end to end 2026-12-17). `codex-switch`,
+  `hermes-switch`, native Codex and Hermes start their own binaries directly: nothing is selected
+  there until an adapter exists. Hermes is not in the matrix yet.
+- A plugin whose `plugin.json` gives `mcpServers` as a file path (not an object) has its MCP server
+  missing from the catalog: it starts whenever the plugin is on (hybrid) and cannot be turned off
+  by its own override, only with the whole plugin.
+- Hooks of unselected plugins stop in that project (e.g. a tmux status sidebar implemented as a
+  plugin): enable the plugin by override where it is needed.
+- Sessions started by the agent console app go through its ACP adapter, not `amh launch`, so
+  they run with the full environment.
 - Inventories published before 2026-12-17 lack the corrected names and counts: run
   `amh capabilities publish` again on each machine/account (the PWA flags it).
 - Per-tool selection inside one MCP (e.g. only the crypto tools of `research`) is not possible.
