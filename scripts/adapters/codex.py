@@ -29,13 +29,12 @@ REPO = os.path.dirname(os.path.dirname(HERE))   # scripts/adapters -> repo root
 sys.path.insert(0, os.path.join(REPO, "hooks"))
 sys.path.insert(0, os.path.join(REPO, "scripts"))
 from store import config, get_store  # noqa: E402
-from capture_session import build_summary, sanitize_text, strip_nul, is_internal  # noqa: E402
+from capture_session import build_summary, fit_content, sanitize_text, strip_nul, is_internal  # noqa: E402
 from project_key import project_key  # noqa: E402
 from usage import codex_usage  # noqa: E402
 
 SESSIONS = os.path.join(HOME, ".codex", "sessions")
 TOOL = "codex"
-MAX_CONTENT = 5_000_000
 
 
 def session_meta(path):
@@ -100,8 +99,7 @@ def parse(path):
     except OSError:
         return None
     content = "\n\n".join(lines)
-    if len(content) > MAX_CONTENT:
-        content = content[:MAX_CONTENT] + "\n\n[...truncado...]"
+    content = fit_content(content)
     return sid, cwd, content, user_texts, n_user, n_assistant, first_ts, last_ts
 
 

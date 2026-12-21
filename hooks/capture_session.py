@@ -24,6 +24,7 @@ from datetime import datetime, timezone
 from project_key import project_key
 from usage import claude_usage
 from handoff import git_snapshot
+import capture_state
 import exclusions
 import ops_snapshot
 
@@ -36,7 +37,10 @@ TOOL = "claude-code"
 # Prefixo dos prompts que o proprio hub manda pras CLIs (extract/defrag/profile). Os
 # adapters (codex) leem transcripts do disco e nao veem AMH_NO_CAPTURE: pulam por isto.
 INTERNAL_PROMPT_MARKER = "[agent-memory-hub:internal]"
-MAX_CONTENT_CHARS = 5_000_000  # guarda contra transcripts patologicos
+MAX_CONTENT_CHARS = 5_000_000  # teto do que vai para o banco
+HEAD_CHARS = 1_000_000         # acima do teto: guarda este comeco e o resto do teto vai para o fim
+SUBAGENT_CHARS = 500_000       # espaco garantido aos subagentes quando a conversa sozinha enche o teto
+_OMITTED_RE = re.compile(r"\n\n\[\.\.\.(\d+) caracteres omitidos\.\.\.\]\n\n")
 
 
 def log(msg):
@@ -191,6 +195,34 @@ def _parse_entries(path):
     return lines_out, user_texts, n_user, n_assistant, first_ts, last_ts
 
 
+def cut_middle(text, budget, head):
+    """text em ~budget caracteres: o comeco e o FIM, que e a parte recente. O fim comeca num turno;
+    por isso o tamanho varia de uma captura para outra, e e pelo tamanho que os embeddings sabem que
+    precisam ser refeitos."""
+    if len(text) <= budget:
+        return text
+    start = len(text) - (budget - head)
+    turn = text.find("\n\n[", start, start + (budget - head) // 4)
+    start = turn + 2 if turn != -1 else start
+    return f"{text[:head]}\n\n[...{start - head} caracteres omitidos...]\n\n{text[start:]}"
+
+
+def fit_content(main, subagents=""):
+    """Conversa + subagentes dentro do teto. Quem perde espaco primeiro sao os subagentes."""
+    if len(main) + len(subagents) > MAX_CONTENT_CHARS:
+        main = cut_middle(main, MAX_CONTENT_CHARS - min(len(subagents), SUBAGENT_CHARS), HEAD_CHARS)
+        room = max(MAX_CONTENT_CHARS - len(main), SUBAGENT_CHARS)
+        subagents = cut_middle(subagents, room, room // 2)
+    return main + subagents
+
+
+def omitted_chars(content):
+    """Quantos caracteres fit_content deixou de fora (0 se coube)."""
+    if len(content) < MAX_CONTENT_CHARS // 2:
+        return 0
+    return sum(int(n) for n in _OMITTED_RE.findall(content))
+
+
 def parse_transcript(path):
     """Le o JSONL principal + transcripts de subagentes (<session>/subagents/*.jsonl)
     e devolve (texto, n_user, n_assistant, first_ts, last_ts, user_texts).
@@ -200,23 +232,25 @@ def parse_transcript(path):
     lines_out, user_texts, n_user, n_assistant, first_ts, last_ts = _parse_entries(path)
 
     # Subagentes ficam em projects/<dir>/<session>/subagents/agent-*.jsonl
+    sub_lines = []
     subdir = os.path.join(os.path.splitext(path)[0], "subagents")
     for sub in sorted(glob.glob(os.path.join(subdir, "*.jsonl"))):
         s_lines, _, _, _, s_first, s_last = _parse_entries(sub)
         if not s_lines:
             continue
         agent_id = os.path.splitext(os.path.basename(sub))[0]
-        lines_out.append(f"--- subagent {agent_id} ---")
-        lines_out.extend(s_lines)
+        sub_lines.append(f"--- subagent {agent_id} ---")
+        sub_lines.extend(s_lines)
         # ISO-8601 do mesmo formato ordena como texto: a sessão vai do 1o ao ÚLTIMO evento de
         # qualquer transcript (antes, o último subagente em ordem alfabética definia o fim)
         first_ts = min(t for t in (first_ts, s_first) if t) if (first_ts or s_first) else None
         last_ts = max(t for t in (last_ts, s_last) if t) if (last_ts or s_last) else None
 
-    content = "\n\n".join(lines_out)
-    if len(content) > MAX_CONTENT_CHARS:
-        content = content[:MAX_CONTENT_CHARS] + "\n\n[...truncado...]"
-    return content, n_user, n_assistant, first_ts, last_ts, user_texts
+    main = "\n\n".join(lines_out)
+    subagents = "\n\n".join(sub_lines)
+    if main and subagents:
+        subagents = "\n\n" + subagents
+    return fit_content(main, subagents), n_user, n_assistant, first_ts, last_ts, user_texts
 
 
 # Sessões gravadas antes do INTERNAL_PROMPT_MARKER existir: reconhece pelo inicio dos
@@ -350,13 +384,37 @@ def main():
     if is_cursor_cli(transcript_path):
         return capture_cursor_cli(store, payload, env, cwd)
 
+    account = exclusions.account_of(transcript_path)
+    # so o Stop espera: o SessionEnd e o backfill gravam sempre. Antes de ler a transcricao, que
+    # nessas sessoes tem centenas de MB
+    token = capture_state.mark_pending(account, session_id, log)
+    if payload.get("hook_event_name") == "Stop" and capture_state.should_wait(account, session_id):
+        return 0
+    with capture_state.lock(account, session_id, log) as mine:   # le a transcricao ja na sua vez
+        if not mine:
+            log(f"erro ao salvar {session_id}: outra captura desta sessao nao terminou")
+            report("erro", "outra captura em andamento")
+            return 0
+        try:
+            return save(store, env, payload, account, token)
+        except Exception as e:   # hook nao derruba sessao; a pendencia fica para o backfill
+            log(f"erro ao salvar {session_id}: {type(e).__name__} {e}")
+            report("erro", type(e).__name__)
+            return 0
+
+
+def save(store, env, payload, account, token):
+    session_id, transcript_path = payload["session_id"], payload["transcript_path"]
+    cwd, reason = payload.get("cwd") or os.getcwd(), payload.get("reason")
     content, n_user, n_assistant, first_ts, last_ts, user_texts = parse_transcript(transcript_path)
     if not content:
         log(f"sessao {session_id} sem conteudo textual; nada a salvar")
+        capture_state.mark_saved(account, session_id, token, 0, 0, log)
         report("pulada", "vazia")
         return 0
     if is_internal(user_texts):
         log(f"sessao {session_id} interna do hub; nada a salvar")
+        capture_state.mark_saved(account, session_id, token, 0, 0, log)
         report("pulada", "interna")
         return 0
     summary = build_summary(user_texts, n_user, n_assistant)
@@ -386,6 +444,7 @@ def main():
 
     try:
         status = store.upsert_session(strip_nul(row))
+        capture_state.mark_saved(account, session_id, token, len(content), omitted_chars(content), log)
         log(f"OK sessao {session_id} salva ({n_user}u/{n_assistant}a, "
             f"{len(content)} chars) HTTP {status}")
         report("salva")
@@ -399,7 +458,6 @@ def main():
         report("erro", type(e).__name__)
     ops_snapshot.push({**env, **os.environ})
     return 0
-
 
 if __name__ == "__main__":
     sys.exit(main())

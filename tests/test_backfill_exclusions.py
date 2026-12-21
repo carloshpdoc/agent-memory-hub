@@ -242,7 +242,7 @@ def test_internal_empty_and_interrupted(box):
     assert r["ok"], r
     assert box.saved() == [SID(3)]
     out = box.py("scripts/backfill_sessions.py", "--dry-run").stdout
-    assert ("4 transcripts locais: 1 já no banco; 0 fora de propósito; 1 internas do hub; 1 vazias; "
+    assert ("4 transcripts locais: 1 já no banco; 0 desatualizadas; 0 fora de propósito; 1 internas do hub; 1 vazias; "
             "0 elegíveis; 0 com falha; 1 sem classificação") in out
 
 
@@ -363,7 +363,7 @@ def test_health_and_backfill_agree(box):
     box.session(4, capture_session.INTERNAL_PROMPT_MARKER)
     box.session(5)
     report = box.py("scripts/backfill_sessions.py", "--report-only").stdout
-    assert ("5 transcripts locais: 1 já no banco; 1 fora de propósito; 1 internas do hub; 1 vazias; "
+    assert ("5 transcripts locais: 1 já no banco; 0 desatualizadas; 1 fora de propósito; 1 internas do hub; 1 vazias; "
             "1 elegíveis; 0 com falha; 0 sem classificação") in report
     health = box.py("scripts/memory.py", "health").stdout
     assert "1/2 sessões locais salvas" in health
@@ -413,3 +413,198 @@ def test_reviewed_list_is_all_or_nothing_and_needs_apply(box, tmp_path):
     assert len(box.registry.read_text().splitlines()) == 2
     box.nightly_claude()
     assert box.saved() == []
+
+
+# ---- conversas longas: teto, espera e gravação atrasada ------------------------------------------
+
+def long_text(n_turns, size=1000):
+    return "\n\n".join(f"[user]\nturno {i:05d} " + "x" * size for i in range(n_turns))
+
+
+def test_over_the_limit_keeps_the_start_and_the_end():
+    text = long_text(6000)
+    out = capture_session.fit_content(text)
+    assert out.startswith("[user]\nturno 00000 ") and out.endswith(text[-500:])
+    assert "turno 05999" in out and "turno 03000" in out and "turno 01200" not in out
+    assert len(out) <= capture_session.MAX_CONTENT_CHARS + 60
+    n = capture_session.omitted_chars(out)
+    head, tail = capture_session._OMITTED_RE.split(out)[::2]
+    assert n > 0 and len(head) + len(tail) + n == len(text)      # nada some sem ser contado
+    assert tail.startswith("[user]\nturno")
+
+
+def test_a_growing_session_changes_size_so_embeddings_are_redone():
+    a, b = (capture_session.fit_content(long_text(6000) + "\n\n[assistant]\n" + "y" * k) for k in (10, 777))
+    assert len(a) != len(b)
+
+
+def test_subagents_give_way_to_the_conversation():
+    main, subs = long_text(5500), "\n\n--- subagent a1 ---\n\n" + long_text(3000)
+    out = capture_session.fit_content(main, subs)
+    got_main, got_subs = out.split("\n\n--- subagent ", 1)
+    assert got_main.endswith(main[-500:]) and len(got_subs) >= 400_000
+    small = capture_session.fit_content(long_text(2000), subs)       # conversa cabe: fica inteira
+    assert small.startswith(long_text(2000) + "\n\n--- subagent ")
+    assert capture_session.fit_content("a", "\n\nb") == "a\n\nb"
+    assert capture_session.omitted_chars("alguém citou [...12 caracteres omitidos...]") == 0
+
+
+@pytest.fixture
+def long_box(box):
+    """Teto e limiar pequenos, para não gerar megabytes."""
+    p = box.repo / "hooks" / "capture_state.py"
+    p.write_text(p.read_text().replace("LONG_CHARS = 2_000_000", "LONG_CHARS = 2_000"))
+    box.states = lambda: {f.name: json.loads(f.read_text()) for f in (box.repo / ".capture-state").glob("*.json")}
+    return box
+
+
+def content_of(box, n):
+    with sqlite3.connect(box.db) as c:
+        return c.execute("select content from sessions where session_id = ?", (SID(n),)).fetchone()[0]
+
+
+def test_long_session_waits_between_stops_and_session_end_always_saves(long_box):
+    f = long_box.session(1, "a" * 3000)
+    long_box.hook("capture_session.py", f, "Stop")
+    f = long_box.session(1, "a" * 3000, "segunda")
+    long_box.hook("capture_session.py", f, "Stop")
+    long_box.hook("capture_session.py", f, "Stop")  # adiar não pode apagar o horário da última gravação
+    assert "segunda" not in content_of(long_box, 1)
+    (st,) = long_box.states().values()
+    assert st["pending"]                    # adiada, e anotada
+    long_box.hook("capture_session.py", f, "SessionEnd")
+    assert "segunda" in content_of(long_box, 1)
+    (st,) = long_box.states().values()
+    assert st["pending"] is False
+
+
+def test_short_session_saves_every_turn_and_leaves_no_state(long_box):
+    for texts in (["oi"], ["oi", "segunda"]):
+        long_box.hook("capture_session.py", long_box.session(1, *texts), "Stop")
+    assert "segunda" in content_of(long_box, 1) and long_box.states() == {}
+
+
+def age(box, seconds):
+    for f in (box.repo / ".capture-state").glob("*"):
+        t = time.time() - seconds
+        os.utime(f, (t, t))
+
+
+def test_backfill_saves_the_ending_that_was_left_behind(long_box):
+    f = long_box.session(1, "a" * 3000)
+    long_box.hook("capture_session.py", f, "SessionEnd")
+    f = long_box.session(1, "a" * 3000, "final perdido")
+    long_box.hook("capture_session.py", f, "Stop")            # adiada, e a sessão morre sem SessionEnd
+    assert "1 já no banco; 0 desatualizadas" in long_box.py("scripts/backfill_sessions.py", "--report-only").stdout
+    age(long_box, 1000)                                        # parada há mais de SETTLED_S
+    assert "0 já no banco; 1 desatualizadas" in long_box.py("scripts/backfill_sessions.py", "--report-only").stdout
+    assert "1 com o final ainda não salvo" in long_box.py("scripts/memory.py", "health").stdout
+    assert long_box.nightly_claude()["last_line"].startswith("enviadas 1 sessões; 0 falharam")
+    assert "final perdido" in content_of(long_box, 1)
+    assert long_box.nightly_claude()["last_line"].startswith("enviadas 0 sessões")
+
+
+def test_failed_save_of_a_stored_session_is_retried_and_then_parked(box):
+    f = box.session(1, "oi")
+    box.hook("capture_session.py", f, "SessionEnd")
+    cap = box.repo / "hooks" / "capture_session.py"
+    good = cap.read_text()
+    cap.write_text(good.replace("status = store.upsert_session(strip_nul(row))", "raise TimeoutError('x')"))
+    box.hook("capture_session.py", box.session(1, "oi", "final"), "SessionEnd")
+    for n in (1, 2, 3):
+        age(box, 1000)
+        r = box.nightly_claude()
+        assert not r["ok"] and f"tentativa {n}/3" in r["error"]     # estar no banco não vira sucesso
+    age(box, 1000)
+    assert box.nightly_claude()["ok"]
+    cap.write_text(good)
+    assert box.py("scripts/backfill_sessions.py", "--retry-failed").returncode == 0
+    assert "final" in content_of(box, 1)
+
+
+def test_a_slow_old_save_never_overwrites_the_final_one(box, tmp_path):
+    """Stop já leu a versão antiga e espera o SessionEnd gravar. Com a trava, o SessionEnd só grava
+    depois dele; sem ela, gravaria antes e a versão antiga cairia por cima. Por sinais, não por tempo."""
+    started, final = tmp_path / "started", tmp_path / "final"
+    cap = box.repo / "hooks" / "capture_session.py"
+    save = "        status = store.upsert_session(strip_nul(row))\n"
+    src = cap.read_text()
+    assert src.count(save) == 1
+    cap.write_text(src.replace(save, f"""\
+        import time as t_
+        stop = payload["hook_event_name"] == "Stop"
+        if stop:
+            open({str(started)!r}, "w").close()
+            end = t_.time() + 3
+            while not os.path.exists({str(final)!r}) and t_.time() < end:
+                t_.sleep(0.05)
+{save}\
+        stop or open({str(final)!r}, "w").close()
+"""))
+    f = box.session(1, "oi")
+    payload = {"session_id": f.stem, "transcript_path": str(f), "cwd": str(box.home), "hook_event_name": "Stop"}
+    old = subprocess.Popen([sys.executable, str(cap)], stdin=subprocess.PIPE, env=box.env, text=True)
+    old.stdin.write(json.dumps(payload))
+    old.stdin.close()
+    end = time.time() + 60
+    while not started.exists() and time.time() < end:
+        time.sleep(0.05)
+    assert started.exists()
+    box.session(1, "oi", "o final")
+    box.hook("capture_session.py", f, "SessionEnd")
+    assert old.wait(60) == 0
+    assert "o final" in content_of(box, 1)
+    assert list((box.repo / ".capture-state").glob("*.json")) == []
+
+
+def test_a_save_only_clears_its_own_pending(tmp_path, monkeypatch):
+    import capture_state as cs
+    monkeypatch.setattr(cs, "DIR", str(tmp_path))
+    mine = cs.mark_pending(".claude", SID(1), print)
+    later = cs.mark_pending(".claude", SID(1), print)        # turno novo, morto antes de gravar
+    cs.mark_saved(".claude", SID(1), mine, 10, 0, print)
+    assert cs.load(".claude", SID(1))["pending"] == later
+    cs.mark_saved(".claude", SID(1), later, 10, 0, print)
+    assert cs.load(".claude", SID(1)) == {}
+
+
+def test_a_pending_written_during_a_save_is_not_erased(tmp_path, monkeypatch):
+    """mark_saved já leu a anotação quando chega um turno novo: ele espera, e a pendência dele fica."""
+    import threading
+    import capture_state as cs
+    monkeypatch.setattr(cs, "DIR", str(tmp_path))
+    mine, real, out = cs.mark_pending(".claude", SID(1), print), cs.load, {}
+    other = threading.Thread(target=lambda: out.update(t=cs.mark_pending(".claude", SID(1), print)))
+
+    def load_then_other_arrives(account, sid):
+        st = real(account, sid)
+        if not other.ident:
+            other.start()
+            other.join(0.5)
+        return st
+    monkeypatch.setattr(cs, "load", load_then_other_arrives)
+    cs.mark_saved(".claude", SID(1), mine, 10, 0, print)
+    other.join(10)
+    assert real(".claude", SID(1))["pending"] == out["t"]
+
+
+def test_unexpected_error_does_not_break_the_hook(box):
+    cap = box.repo / "hooks" / "capture_session.py"
+    cap.write_text(cap.read_text().replace("    usage = claude_usage(", "    raise KeyError('x')\n    usage = claude_usage("))
+    box.hook("capture_session.py", box.session(1, "oi"), "SessionEnd")
+    assert "erro ao salvar" in box.log.read_text() and len(list((box.repo / ".capture-state").glob("*.json"))) == 1
+
+
+def test_state_that_cannot_be_written_never_blocks_the_capture(box):
+    (box.repo / ".capture-state").write_text("não é pasta")
+    box.hook("capture_session.py", box.session(1, "oi"), "SessionEnd")
+    assert box.saved() == [SID(1)] and "estado da captura nao gravado" in box.log.read_text()
+
+
+def test_health_tells_when_the_middle_was_left_out(box):
+    p = box.repo / "hooks" / "capture_session.py"
+    p.write_text(p.read_text().replace("MAX_CONTENT_CHARS = 5_000_000", "MAX_CONTENT_CHARS = 5_000")
+                 .replace("HEAD_CHARS = 1_000_000", "HEAD_CHARS = 1_000").replace("SUBAGENT_CHARS = 500_000", "SUBAGENT_CHARS = 500"))
+    box.hook("capture_session.py", box.session(1, "começo", *["m" * 900] * 9, "o fim"), "SessionEnd")
+    assert "começo" in content_of(box, 1) and content_of(box, 1).endswith("o fim")
+    assert "1 maiores que o teto" in box.py("scripts/memory.py", "health").stdout

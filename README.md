@@ -207,6 +207,11 @@ flowchart TD
 
 - Capture is **idempotent** (upsert by `session_id`). The `Stop` checkpoint means even an
   abrupt kill keeps the session up to its last turn.
+- **Very long sessions** (over 2M characters) are saved at most every 10 minutes while you work and
+  always at the end, since each save rewrites the whole conversation. Up to 5M characters are
+  stored; past that the hub keeps the start and the end and leaves out the middle, which stays in
+  the local transcript. A save that failed or was postponed is noted locally, and the nightly
+  backfill redoes it.
 - Recall injects only a **compact digest** (one extractive summary line per session, not raw
   transcript). Full transcripts stay queryable on demand via the Supabase MCP or REST.
 - The summary is **deterministic and LLM-free**: the capture hook keeps the first substantive
@@ -745,6 +750,7 @@ scripts/capabilities/       per-project capabilities (amh capabilities / project
 scripts/weekly_digest.py    7-day cross-project digest, LLM-free (Phase 10)
 hooks/capture_session.py    capture (Stop + SessionEnd)
 hooks/recall_session.py     recall  (SessionStart)
+hooks/capture_state.py      local record of saves that failed or were postponed
 hooks/exclusions.py         local record of sessions kept out of the memory on purpose
 hooks/guard.py              one guard policy for four tools (guard.json)
 hooks/console_bridge.py     tells the Agent Console about sessions opened in a terminal
@@ -758,6 +764,7 @@ sql/04-summary.sql          summary column (extractive, LLM-free)
 sql/05-facts.sql            facts/preferences layer + match_facts RPC (Phase 4, optional)
 sql/09-session-chunks.sql   per-chunk session vectors; hybrid_search ranks by best chunk
 sql/10-fact-code-check.sql  facts.code_check: result of verifying cited files against the code
+sql/17-service-role-timeout.sql  20 s limit for the hub's writes (the API default is 8 s)
 scripts/verify_facts.py     nightly: check files cited by facts in the local clone; flag the missing
 sql/11-config-sync.sql      config_items + per-machine config_assignments (approved in the dashboard)
 scripts/config_sync.py      amh sync: publish local skills, install the approved ones

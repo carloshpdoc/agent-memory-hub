@@ -211,6 +211,11 @@ flowchart TD
 
 - A captura é **idempotente** (upsert por `session_id`). O checkpoint do `Stop` faz com que
   até um kill abrupto preserve a sessão até o último turno.
+- **Sessões muito longas** (mais de 2M de caracteres) são salvas no máximo a cada 10 minutos
+  enquanto você trabalha, e sempre no fim, porque cada gravação reescreve a conversa inteira. O hub
+  guarda até 5M de caracteres; acima disso, fica com o começo e o fim e deixa de fora o meio, que
+  continua no transcript local. Uma gravação que falhou ou foi adiada fica anotada na máquina, e o
+  backfill noturno a refaz.
 - O recall injeta só um **resumo compacto** (uma linha extrativa por sessão, não o transcript
   cru). Os transcripts completos ficam disponíveis sob demanda via Supabase MCP ou REST.
 - O resumo é **determinístico e sem LLM**: o hook guarda a primeira pergunta substantiva, a

@@ -50,6 +50,7 @@ dashboard/deploy.env
 .capture-exclusions.jsonl
 .backfill-state.json*
 .backfill.lock
+.capture-state/
 
 # politica pessoal do guard (hosts, pastas): fora do git
 guard.json

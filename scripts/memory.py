@@ -528,7 +528,7 @@ def cmd_health(_args):
 def _health_coverage(B, n, groups, state):
     """So entra na conta o que a captura gravaria: exclusoes de proposito, sessoes vazias e as
     internas do hub (extracao, avaliacao, amh ask) aparecem, mas nao sao falha."""
-    pending = n["eligible"] + n["failed"] + n["unknown"]
+    pending = n["eligible"] + n["outdated"] + n["failed"] + n["unknown"]
     total = n["saved"] + pending
     mark = yellow("⚠") if pending else green("✓")
     print(f"{mark} cobertura   {_bar(n['saved'] / total if total else 1.0)} {n['saved']}/{total} sessões locais salvas")
@@ -537,6 +537,8 @@ def _health_coverage(B, n, groups, state):
         print(dim(f"    não contam: {', '.join(aside)}"))
     if n["eligible"]:
         print(dim(f"    {n['eligible']} elegíveis ainda não capturadas → python3 scripts/backfill_sessions.py --dry-run"))
+    if n["outdated"]:
+        print(dim(f"    {n['outdated']} com o final ainda não salvo → o nightly regrava, ou python3 scripts/backfill_sessions.py"))
     if n["failed"]:
         parked = sum(state[B.key_of(t)]["attempts"] >= B.MAX_ATTEMPTS for t, _ in groups["failed"])
         why = ", ".join(f"{c}x {w}" for w, c in Counter(w for _, w in groups["failed"]).most_common(3))
@@ -544,6 +546,10 @@ def _health_coverage(B, n, groups, state):
     if n["unknown"]:
         why = ", ".join(f"{c}x {w}" for w, c in Counter(w for _, w in groups["unknown"]).most_common(3))
         print(dim(f"    {n['unknown']} sem classificação, não importadas ({why})"))
+    long = [o for g in groups.values() for t, _ in g if (o := B.capture_state.load(t.account, t.sid).get("omitted"))]
+    if long:
+        print(dim(f"    {len(long)} maiores que o teto: o banco tem o começo e o fim; o meio "
+                  f"({sum(long):,} caracteres) só na transcrição local".replace(",", ".")))
 
 
 def _health_nightly():

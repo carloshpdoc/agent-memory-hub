@@ -54,13 +54,12 @@ sys.path.insert(0, os.path.join(REPO, "hooks"))
 sys.path.insert(0, os.path.join(REPO, "scripts"))
 sys.path.insert(0, HERE)
 from store import config, get_store  # noqa: E402
-from capture_session import build_summary, sanitize_text, strip_nul  # noqa: E402
+from capture_session import build_summary, fit_content, sanitize_text, strip_nul  # noqa: E402
 from project_key import project_key  # noqa: E402
 from codex import is_internal  # noqa: E402  (mesmo marcador nos prompts que o hub manda ao Cursor)
 
 TOOL = "cursor"
 SOURCE = "cursor-cli"
-MAX_CONTENT = 5_000_000
 ROOT_IDS_FIELD = 1          # no blob raiz, o campo que lista as mensagens em ordem
 ID_BYTES = 32               # sha256
 QUERY_OPEN, QUERY_CLOSE = "<user_query>", "</user_query>"
@@ -260,8 +259,7 @@ def parse(chat_dir):
             n_assistant += 1
             lines.append(f"[assistant]\n{text}")
     content = "\n\n".join(lines)
-    if len(content) > MAX_CONTENT:
-        content = content[:MAX_CONTENT] + "\n\n[...truncado...]"
+    content = fit_content(content)
     started = ms_to_iso(mj.get("createdAtMs") or meta.get("createdAt"))
     ended = ms_to_iso(mj.get("updatedAtMs")) or started
     return sid, cwd, content, user_texts, n_user, n_assistant, started, ended
@@ -337,8 +335,7 @@ def parse_jsonl(path, sid, cwd):
             n_assistant += 1
             lines.append(f"[assistant]\n{text}")
     content = "\n\n".join(lines)
-    if len(content) > MAX_CONTENT:
-        content = content[:MAX_CONTENT] + "\n\n[...truncado...]"
+    content = fit_content(content)
     ended = ms_to_iso(mtime * 1000)
     return sid, cwd, content, user_texts, n_user, n_assistant, None, ended
 

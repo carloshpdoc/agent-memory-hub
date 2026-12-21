@@ -187,7 +187,7 @@ class SupabaseStore:
         """Todos os session_id já gravados (os adaptadores pulam o que já foi importado)."""
         return {r["session_id"] for r in self.rest_all("sessions?select=session_id") if r.get("session_id")}
 
-    def upsert_session(self, row, timeout=15):
+    def upsert_session(self, row, timeout=25):   # acima do statement_timeout do banco (sql/17): o erro vem de lá
         """Grava a sessão (mesclando pela session_id: a captura regrava a cada turno)."""
         return self.upsert("sessions", row, "session_id", timeout)
 

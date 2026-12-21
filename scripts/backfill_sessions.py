@@ -9,6 +9,7 @@ same parsing + summary). Idempotent (upsert by session_id).
 
 Every transcript lands in exactly one group (`survey`, also used by `amh health`):
   saved         already in the store
+  outdated      in the store, but its last save failed or was postponed (hooks/capture_state.py)
   excluded      left out on purpose: opened with AMH_NO_CAPTURE=1 (hooks/exclusions.py)
   internal      the hub's own LLM calls
   empty         no text
@@ -52,14 +53,15 @@ sys.path.insert(0, HERE)
 sys.path.insert(0, os.path.join(REPO, "hooks"))
 from store import get_store  # noqa: E402
 from capture_session import LOG_PATH, is_internal, parse_transcript  # noqa: E402
+import capture_state  # noqa: E402
 import exclusions  # noqa: E402
 CAPTURE = os.path.join(HERE, "..", "hooks", "capture_session.py")
 STATE_PATH = os.path.join(REPO, ".backfill-state.json")   # gitignored, por máquina
 RUN_LOCK = os.path.join(REPO, ".backfill.lock")
 MAX_ATTEMPTS = 3
 CAPTURE_TIMEOUT_S = 120
-GROUPS = ("saved", "excluded", "internal", "empty", "eligible", "failed", "unknown")
-LABELS = {"saved": "já no banco", "excluded": "fora de propósito", "internal": "internas do hub",
+GROUPS = ("saved", "outdated", "excluded", "internal", "empty", "eligible", "failed", "unknown")
+LABELS = {"saved": "já no banco", "outdated": "desatualizadas", "excluded": "fora de propósito", "internal": "internas do hub",
           "empty": "vazias", "eligible": "elegíveis", "failed": "com falha", "unknown": "sem classificação"}
 
 Transcript = namedtuple("Transcript", "account sid path")
@@ -148,8 +150,11 @@ def has_broken_lines(path):
 
 def group_of(t, saved, excluded, state, unrecorded):
     """(grupo, detalhe) de uma transcrição."""
+    tried = state.get(key_of(t))
     if t.sid in saved:
-        return "saved", ""
+        if (t.account, t.sid) in excluded or not capture_state.is_outdated(t.account, t.sid):
+            return "saved", ""
+        return ("failed", tried["last_error"]) if tried else ("outdated", "")
     if (t.account, t.sid) in excluded:
         return "excluded", excluded[(t.account, t.sid)].get("reason", "")
     if key_of(t) in unrecorded:
@@ -162,7 +167,6 @@ def group_of(t, saved, excluded, state, unrecorded):
             return "internal", ""
     except Exception as e:   # vira grupo com contagem, não some
         return "unknown", type(e).__name__
-    tried = state.get(key_of(t))
     return ("failed", tried["last_error"]) if tried else ("eligible", "")
 
 
@@ -225,7 +229,8 @@ def import_sessions(store, todo, state):
     now = store.session_ids() if said else set()   # a prova de que salvou é a sessão estar no banco
     failed = []
     for t in said:
-        if t.sid in now:
+        # numa desatualizada, estar no banco não prova nada: a pendência tem que ter sumido
+        if t.sid in now and not (said[t] and capture_state.load(t.account, t.sid).get("pending")):
             del state[key_of(t)]
         else:
             failed.append((t, state[key_of(t)]["last_error"]))
@@ -278,7 +283,7 @@ def run(a):
     print("config dirs:", ", ".join(os.path.basename(os.path.dirname(d)) for d in project_dirs()))
     groups, state = survey(saved)
     parked = [t for t, _ in groups["failed"] if state[key_of(t)]["attempts"] >= MAX_ATTEMPTS]
-    todo = [t for t, _ in groups["eligible"] + groups["failed"] if a.retry_failed or t not in parked]
+    todo = [t for t, _ in groups["eligible"] + groups["outdated"] + groups["failed"] if a.retry_failed or t not in parked]
     print(summary(groups))
 
     if a.dry_run or a.report_only:
