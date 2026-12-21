@@ -6,8 +6,8 @@
 
 ![agent-memory-hub](docs/banner.png)
 
-Persistent, **shared memory for AI coding agents** (Claude Code, and any MCP/REST-capable
-tool), backed by **your own Supabase**. Every session is auto-saved to a Postgres table and
+Persistent, **shared memory for AI coding agents** (Claude Code, Codex, Cursor, and any
+MCP/REST-capable tool), backed by **your own Supabase**. Every session is auto-saved to a Postgres table and
 recalled at the start of the next one, across **sessions, tool instances, and machines**.
 
 One stance sets it apart: **memory you can trust, explain, and own**. Not a black box.
@@ -63,7 +63,8 @@ otherwise forget.
 
 ## Features
 
-- **Auto-capture** of every session, with a per-turn checkpoint that survives crashes.
+- **Auto-capture** of every session, with a per-turn checkpoint that survives crashes. Open a
+  session with `AMH_NO_CAPTURE=1` to keep it out of the memory.
 - **Secrets never persist:** always-on redaction at capture masks private-key blocks, cloud/API
   tokens and `NAME=value` credentials before anything reaches the database, and anything you wrap
   in `<private>...</private>` in the conversation is never stored at all.
@@ -120,6 +121,11 @@ otherwise forget.
   Supabase Storage bucket: redacted like the capture, base64 images stripped, gzipped (about
   40 MB/month for heavy use). Work projects (`ARCHIVE_EXCLUDE`, default `COMMIT_DENYLIST`) are
   skipped, since raw transcripts include whole source files.
+- **Moving memory without a network:** a machine that must not send anything runs the local
+  SQLite backend and exports an [age](https://age-encryption.org)-encrypted snapshot, which you
+  carry by hand and join to the hub elsewhere with `amh merge` (no duplicates, nothing deleted,
+  row counts checked). `amh work-export` captures and exports in one command, on macOS under a
+  sandbox that denies all network access.
 - **Facts verified against the code:** a fact that cites a repo file is checked every night
   in the project's local clone (`verify_facts.py`); if the file is gone, recall shows the fact
   with a warning and lowers its priority. Non-destructive: the flag clears when the file returns.
@@ -127,6 +133,12 @@ otherwise forget.
   project happened in a different tool or on another machine (last 24h), recall opens with
   where it left off: the goal, the latest ask, the agent's last reply and the git state saved
   at capture (branch, commit, uncommitted files). On demand: MCP `get_handoff` or `amh handoff`.
+  `amh continuar <claude|codex|cursor>` opens that agent with the context of this folder's last
+  session.
+- **[Agent Console](#agent-console-optional)** (optional desktop app): run Claude Code, Codex and
+  Cursor side by side and let one delegate a task to another.
+- **[Per-project capabilities](#per-project-capabilities):** choose which MCP servers, skills and
+  plugins each project loads.
 - **Cost per task:** `amh cost` adds up what each task cost across Claude Code and Codex. A
   task is the project plus its git branch when the work was on a feature branch (both tools
   record the branch), otherwise the session itself. Capture stores tokens per model in
@@ -149,18 +161,20 @@ otherwise forget.
   queries the memory **on-demand, with the task in hand**, not just the passive recall at boot.
 - **Memory console** (`scripts/memory.py`): browse, search and inspect from the terminal —
   `stats`, `recent`, `search`, `facts`, `show`, `profile`, plus `standup` (what you touched
-  today/this week), `health` and `log` (below). Installable as a global `amh` command
+  today/this week), `health`, `log` and `doctor` (below). Installable as a global `amh` command
   (`pipx install -e .`).
 - **Markdown export** (`amh export`): a human-readable, git-versionable dump of facts, session
   summaries and approved rules — read, diff and commit what your agent knows. The database stays
   the source of truth; the export is the audit copy.
-- **Procedures → skills** (`amh skills`): promotes `procedure` facts (how-tos that worked in a
+- **Procedures → skills** (`amh skills`, or pick them in the dashboard): promotes `procedure` facts (how-tos that worked in a
   real session) to Claude Code `SKILL.md` files, closing the loop *session → procedural fact →
   reusable skill*. Dry-run by default, and it never overwrites an existing skill — once created,
   the file is yours to edit.
 - **Health & observability** (`memory.py health` / `log`): reconciles local transcripts against
   Supabase and watches the capture error rate, so a **silent capture failure surfaces** instead
-  of going unnoticed — memory you can *verify*, not just trust.
+  of going unnoticed — memory you can *verify*, not just trust. Sessions left out on purpose are
+  listed apart, not as failures. `amh doctor` checks the setup itself: runtimes, `.env`, a real
+  MCP handshake and a ping to the database.
 - **Weekly digest** (`scripts/weekly_digest.py`): a 7-day summary across all projects (LLM-free),
   with a hook into your content workflow.
 - **Tested & measured:** an offline pytest suite + CI (on every push/PR) pin the capture pipeline
@@ -219,9 +233,13 @@ whole map in the terminal.
 
 | What | When | Note |
 |---|---|---|
-| Codex / Cursor session import (adapters) | every night | reads this machine's local transcripts; skips the hub's own `codex exec` calls |
+| Claude Code sessions the hooks missed | every night | only reports until you set `NIGHTLY_BACKFILL=1` ([why](#adding-another-machine)) |
+| Codex / Cursor / Cursor CLI session import (adapters) | every night | reads this machine's local transcripts; skips the hub's own `codex exec` calls |
 | Facts extraction from new sessions | every night | capped by `EXTRACT_MAX_SESSIONS` (30); `FACTS_LLM=auto` falls back llama.cpp → Codex → Claude → Cursor |
+| Facts checked against the code | every night | flags facts that cite a file that is gone |
 | Pending embeddings | every night | no LLM |
+| Raw transcript archive | every night | only with `ARCHIVE_RAW=1` |
+| Skills, hooks, permissions and MCP sync | every night | installs only what you approved for the machine |
 | Defrag, profile patterns, `DIGEST.md` | weekly (`NIGHTLY_WEEKLY_DAY`, default Sunday) | profile patterns are only *proposed* |
 
 `amh health` shows when it last ran, which step failed and how many sessions still wait for
@@ -248,14 +266,19 @@ extraction, so the loop can't stop silently. `amh nightly` runs it now.
 ## Requirements and supported tools
 
 The memory itself is just Postgres, so what's tool-specific is only the automatic
-capture/recall, which ships as Claude Code hooks.
+capture/recall.
 
-- **Auto-capture + recall (the hooks):** [Claude Code](https://claude.com/claude-code). The
-  hooks use its `SessionStart`, `Stop`, and `SessionEnd` events.
+| Tool | Capture | Recall at session start |
+|---|---|---|
+| [Claude Code](https://claude.com/claude-code) | hooks, every turn | yes |
+| Codex CLI | hook, every turn (adapter as backfill) | yes |
+| Cursor CLI (`agent`) | hook, every turn (adapter as backfill) | on demand, via MCP |
+| Cursor IDE | adapter (nightly or `amh import`) | on demand, via MCP |
+
 - **Read and query the shared memory:** any MCP or REST capable AI tool, for example Cursor,
   Codex CLI, Gemini CLI, or ChatGPT, through the Supabase MCP or the REST API.
 - **Capture from another tool:** an **adapter** scans that tool's local transcripts and uploads
-  them. Codex CLI and Cursor ship as adapters (`scripts/adapters/`); see
+  them (`scripts/adapters/`); see
   [Capture from other tools](#capture-from-other-tools-adapters) to add more.
 
 Also needed:
@@ -266,8 +289,10 @@ Also needed:
 ## Getting started (also: how to set it up on a machine)
 
 > **Shortcut:** after cloning and filling `.env`, run `./scripts/setup.sh`. It applies the
-> SQL migrations and installs the Claude Code hooks in one idempotent step (it does not enable
-> the optional LLM facts layer). The manual steps below explain what it does.
+> SQL migrations, installs the hooks (Claude Code, and Codex and Cursor when present), registers
+> the MCP server in Codex and Cursor, and wires the guard, in one idempotent step (it does not
+> enable the optional LLM facts layer). Check the result with `amh doctor`. The manual steps below
+> explain what it does.
 
 ### 1. Clone
 ```bash
@@ -348,6 +373,7 @@ only where you enable it.
 
 To also upload that machine's **prior** Claude Code history (sessions from before the hooks),
 run `python3 scripts/backfill_sessions.py --dry-run` to preview, then without the flag to upload.
+It is idempotent (skips sessions already in Supabase).
 
 Sessions opened with `AMH_NO_CAPTURE=1` (benchmarks, scheduled runs you don't want as memory) are
 never stored. The hooks write their ids to `.capture-exclusions.jsonl` (local, gitignored: ids,
@@ -356,7 +382,6 @@ them as missing. Sessions opened that way **before** this file existed are not i
 dry run and record them with `--exclude-from reviewed.json --apply`. Then set `NIGHTLY_BACKFILL=1`
 in `.env` to let the nightly job import what the hooks missed; without it that step only reports.
 A session that fails 3 times is parked until `--retry-failed`.
-It is idempotent (skips sessions already in Supabase).
 
 ## Capture from other tools (adapters)
 
@@ -406,6 +431,12 @@ so recall, search and facts treat all tools uniformly.
 | `WORKSPACE_ROOTS` | hooks, adapters | where projects live, colon-separated (default `~/Development`). A non-git dir under it is keyed by its first segment |
 | `PROJECT_ALIASES` | hooks, extraction | `glob=key` pairs, e.g. `shop-app-clone*=shop-app`, for clones that only exist on another machine |
 | `EXTRACT_MAX_SESSIONS` | extract_facts.py, nightly.py | sessions per run (nightly default 30; 0 = no cap) |
+| `FACTS_LLM`, `FACTS_CHAIN` | facts, `amh ask`, profile | which LLM to use, and the fallback order for `auto` (see [Facts](#facts-and-preferences-optional-phase-4)) |
+| `NIGHTLY_BACKFILL` | nightly.py | `1` lets the nightly job import the Claude Code sessions the hooks missed; otherwise it only reports them |
+| `CAPTURE_SKIP_PATHS` | Cursor CLI capture | folders whose chats are never captured |
+| `ARCHIVE_RAW`, `ARCHIVE_EXCLUDE` | archive_transcripts.py | `1` turns on the raw transcript archive; names it leaves out (default `COMMIT_DENYLIST`) |
+| `SNAPSHOT_AGE_RECIPIENT`, `SNAPSHOT_AGE_IDENTITY` | snapshot.py | age public key to export with, private key file to merge with |
+| `SSL_CERT_FILE` | every module | CA bundle, for Pythons behind TLS inspection |
 | `NIGHTLY_WEEKLY_DAY` | nightly.py | 0=Mon … 6=Sun (default 6) for defrag/profile/digest |
 | `AMH_BACKEND` | every module (store) | `supabase` (default) or `sqlite` (experimental, see below); the old `MEM_BACKEND` is still read as a fallback |
 | `AMH_DB` | sqlite backend | database file (default `~/.local/share/agent-memory-hub/mem.db`); the old `MEM_DB` is still read as a fallback |
@@ -413,8 +444,8 @@ so recall, search and facts treat all tools uniformly.
 **Local SQLite backend (experimental).** `AMH_BACKEND=sqlite` keeps the memory in one local
 file per machine instead of Supabase: same operations, full-text via FTS5 and vector search
 via [sqlite-vec](https://github.com/asg017/sqlite-vec) when it loads (otherwise a slower
-pure-Python fallback). There is no sync between machines yet, and query vectors still come
-from the `embed` Edge Function. To try it on your own data, copy Supabase into a file
+pure-Python fallback). There is no automatic sync between machines: you carry an encrypted
+snapshot (`amh snapshot` / `amh merge`). Query vectors still come from the `embed` Edge Function. To try it on your own data, copy Supabase into a file
 (Supabase is only read) and point the evals at it:
 
 ```bash
@@ -433,17 +464,20 @@ values; `--restore <file>` undoes it).
 
 - **Console:** `python3 scripts/memory.py` opens an interactive prompt, or use it as
   subcommands: `stats`, `recent [N]`, `search [--project P] "<q>"`, `facts [project]`,
-  `show <id-prefix>`, `standup [today|yesterday|week]`, `health`, `log [N]`. Pure stdlib,
+  `show <id-prefix>`, `standup [today|yesterday|week]`, `health`, `log [N]`, and more (`amh help`
+  lists them all). Pure stdlib,
   no server, no key in a browser. Either alias it
   (`alias amh='python3 /ABS/PATH/agent-memory-hub/scripts/memory.py'`) or install a real
   `amh` command from your clone: `pipx install -e .` (or `pip install -e .`). Editable keeps the files in the clone, so config and `amh health` resolve as usual; config is read from
   `$AGENT_MEMORY_HUB_ENV`, then `~/.config/agent-memory-hub/.env`, then the repo `.env`.
 - **MCP server (dedicated):** `scripts/mcp_server.py` exposes `recall_relevant`, `recent_sessions`,
-  `get_facts`, `get_session` over stdio/JSON-RPC (pure stdlib, no deps), so any agent queries the
-  memory **on-demand with the task in context** — not only the passive recall at session start:
+  `get_facts`, `get_handoff`, `get_session` over stdio/JSON-RPC (pure stdlib, no deps), so any agent
+  queries the memory **on-demand with the task in context** — not only the passive recall at session
+  start. `recall_relevant` returns the excerpt that matched, not the top of the transcript:
   ```bash
   claude mcp add --scope user agent-memory-hub -- python3 /ABS/PATH/agent-memory-hub/scripts/mcp_server.py
   ```
+  For Codex and Cursor, `scripts/install_mcp.py` registers it (`--dry-run`, `--uninstall`, `--verify`).
 - **Supabase MCP:** ask the agent. It runs SQL via the Supabase MCP.
 - **REST full-text:** `GET /rest/v1/sessions?content_tsv=fts(simple).<term>` with the secret key.
 - **Filters:** by `project`, `machine`, `started_at`, `session_id`.
@@ -566,6 +600,11 @@ relevant facts (current project + global) at the top of the digest.
    - `ollama`: local, free, private (needs Ollama running).
    - `gemini`: Google AI Studio free tier (`GEMINI_API_KEY`).
    - `openai`: OpenAI or any OpenAI-compatible endpoint (Groq, OpenRouter, local).
+   - `llmswitch`: a local gateway, local models only and no fallback
+     ([details, in Portuguese](docs/extracao-via-llm-switch.md)).
+   - `codex`, `claude`, `cursor`: that CLI, already installed and logged in (uses your plan).
+   - `auto`: tries `FACTS_CHAIN` in order (default `llamacpp,codex,claude,cursor`). If the local
+     model is down, your session excerpts go to the next one; name a local provider to prevent that.
    - `off` (default): disabled; the rest of the tool is unaffected.
 3. Run `python3 scripts/extract_facts.py` (put it on a cron to process new sessions).
 
@@ -613,29 +652,61 @@ judge over-merges, and "newer" is not always "better", so nothing is applied wit
 
 ## Per-project capabilities
 
-Choose which MCP servers, skills, hooks and plugins each project gets — so a learning repo
-starts with one MCP server instead of a hundred. Measured on Claude Code 2.1.341: 104 → 1 MCP
-servers, 48 → 5–8 child processes, ~4.7 GiB → ~120 MiB child RSS (most of it the hooks of the
-security plugins, kept on by design), 34 s → 3.6 s to start, with nothing changed in your
-global config (one generated `--settings` file per project; skills off via `skillOverrides`,
-servers via `deniedMcpServers`, plugins via `enabledPlugins`).
+Choose which MCP servers, skills, hooks and plugins each project gets, by combining built-in
+profiles (`base`, `web`, `mobile-core`, `database`...) and per-item overrides. Nothing changes in
+your global config: each project gets a generated `--settings` file. Measured in this repo with
+Claude Code 2.1.352 (medians of 3 runs, default hybrid mode):
+
+| | everything on | selected |
+|---|---|---|
+| MCP servers / skills | 105 / 654 | 17 / 61 |
+| First request (interactive) | 232 KB | 166 KB |
+| Time to start (`claude -p`) | 6.7 s | 3.0 s |
+| Memory of the process tree (`claude -p`) | 3.0 GiB | 0.35 GiB |
+
+12 of the 17 remaining servers are claude.ai connectors, which hybrid mode keeps; strict mode
+drops them. Claude Code only for now: Codex and Cursor have no adapter yet.
 
 ```bash
 amh capabilities publish            # in the project: inventory for the dashboard (no secrets)
 amh project set --profiles base,learning && amh project approve
 amh launch claude                   # starts with the approved selection; --resume etc. pass through
-amh project verify --bench          # real session: desired vs observed
+amh project verify --bench          # real session (one short model call): desired vs observed
+amh capabilities redundancy         # read-only: which skills and servers overlap
 ```
 
 Or tick them in the dashboard's **Capacidades** tab. No approved config = starts as today;
 works offline from a verified cache. Details, compatibility matrix and limits:
 [docs/capabilities.md](docs/capabilities.md).
 
+## Agent Console (optional)
+
+A desktop app (Electron, in [`app/`](app)) that drives Claude Code, Codex and Cursor over the
+[Agent Client Protocol](https://agentclientprotocol.com), with the shared memory behind it:
+
+- **Every session in one window,** including Claude Code and Codex sessions opened in a normal
+  terminal, and which ones are waiting for a permission. Sessions open in an asking mode.
+- **Delegation:** a session hands a task to another agent and is woken with the result. The
+  agent can only write to the paths you listed in the project; this is enforced by the macOS
+  sandbox, not by the prompt, and it refuses to run without it. `install_mcp.py` lets a terminal
+  session delegate too.
+- **Continue elsewhere:** move a session to another agent with a handoff pack, or resume one from
+  the history of any machine or tool. A task can get its own git worktree.
+- **From the terminal:** `amh app` lists sessions, shows what each did and answers permission
+  requests, handy over SSH.
+
+```bash
+cd app && npm install && npm start    # needs Node; build once and run install_mcp.py to delegate from a terminal
+```
+
+Experimental and developed on macOS. The interface is in Portuguese.
+
 ## Dashboard (optional)
 
 A web view of the shared memory, installable as a PWA: operation (nightly steps, capture per
 machine, extraction queue, installed skills), facts with decayed confidence, session search,
-profile review with approve/reject buttons, and recall token usage. Each machine's local
+profile review with approve/reject buttons, recall token usage, approval of synced items per
+machine, promotion of procedures to skills, and the capabilities of each project. Each machine's local
 state reaches it through a throttled `ops_status` row pushed by the capture hook. FastAPI,
 same origin, bearer token, deployed behind a Cloudflare Tunnel — see
 [`dashboard/README.md`](dashboard/README.md).
@@ -648,21 +719,31 @@ same origin, bearer token, deployed behind a Cloudflare Tunnel — see
 
 ## Files
 
+The main ones; `amh help` maps the commands.
+
 ```
 scripts/setup.sh            one-shot setup/update: migrations + hooks (idempotent)
 scripts/migrate.py          apply sql/*.sql to Supabase
 scripts/install_hooks.py    add the hooks to settings.json
-scripts/backfill_sessions.py  upload this machine's prior Claude Code history (one-time)
+scripts/backfill_sessions.py  import Claude Code sessions the hooks missed, and prior history
+scripts/nightly.py          the scheduled job (install_nightly.sh); records each step for amh health
+scripts/doctor.py           amh doctor: checks the setup for real
 scripts/adapters/codex.py   capture adapter for Codex CLI (JSONL template)
 scripts/adapters/cursor.py  capture adapter for Cursor (SQLite template)
 scripts/adapters/cursor_cli.py  capture adapter for the Cursor CLI (`agent`, ~/.cursor/chats)
 scripts/memory.py           memory console: browse/search/inspect/standup/health (Phase 8)
 scripts/memory_client.py    shared Supabase access + read queries (used by console + MCP server)
 scripts/mcp_server.py       MCP server (stdio/JSON-RPC, pure stdlib): recall_relevant, get_facts, ...
-scripts/install_mcp.py      register that MCP server in Codex and Cursor (idempotent; run by setup.sh)
+scripts/install_mcp.py      register that MCP server in Codex and Cursor (reversible; run by setup.sh)
+scripts/store/              storage backends: Supabase (default) and SQLite
+scripts/snapshot.py         encrypted snapshot between machines (amh snapshot / merge / work-export)
+scripts/capabilities/       per-project capabilities (amh capabilities / project / launch)
 scripts/weekly_digest.py    7-day cross-project digest, LLM-free (Phase 10)
 hooks/capture_session.py    capture (Stop + SessionEnd)
 hooks/recall_session.py     recall  (SessionStart)
+hooks/exclusions.py         local record of sessions kept out of the memory on purpose
+hooks/guard.py              one guard policy for four tools (guard.json)
+hooks/console_bridge.py     tells the Agent Console about sessions opened in a terminal
 hooks/codex_capture.py      Codex capture (Stop hook, per turn)
 hooks/cursor_capture.py     Cursor CLI capture (stop hook, per turn)
 hooks/handoff.py            cross-tool handoff: git snapshot at capture, where-it-left-off at recall
@@ -694,8 +775,10 @@ scripts/eval_answers.py     outcome eval: answers with vs. without the hub, LLM-
 scripts/ask.py              amh ask: answer from the memory, citing the sessions
 scripts/cost.py             amh cost: API-equivalent cost per task (project + branch), all tools
 scripts/backfill_usage.py   fills token usage of sessions captured before it was recorded
+app/                        Agent Console (Electron, TypeScript)
+dashboard/                  web dashboard (FastAPI PWA)
 scripts/mem_cli.py          console entry point for the installed `amh` command
-tests/                      offline pytest suite (capture, cursor adapter, eval) + CI
+tests/                      offline pytest suite + CI
 docs/                       architecture and design decisions
 ```
 

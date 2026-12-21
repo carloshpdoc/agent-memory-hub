@@ -4,8 +4,8 @@
 
 ![agent-memory-hub](docs/banner.png)
 
-Memória **persistente e compartilhada para agentes de IA** de código (Claude Code, e qualquer
-ferramenta com MCP/REST), guardada no **seu próprio Supabase**. Toda sessão é salva
+Memória **persistente e compartilhada para agentes de IA** de código (Claude Code, Codex, Cursor
+e qualquer ferramenta com MCP/REST), guardada no **seu próprio Supabase**. Toda sessão é salva
 automaticamente numa tabela Postgres e recuperada no início da próxima, atravessando
 **sessões, instâncias e máquinas**.
 
@@ -71,7 +71,8 @@ garantido, memória pra tudo que você esqueceria.
 
 ## Features
 
-- **Captura automática** de toda sessão, com checkpoint por turno que sobrevive a crash.
+- **Captura automática** de toda sessão, com checkpoint por turno que sobrevive a crash. Abra uma
+  sessão com `AMH_NO_CAPTURE=1` para ela não entrar na memória.
 - **Segredos nunca persistem:** redação sempre ligada na captura mascara blocos de private key,
   tokens de cloud/API e credenciais `NOME=valor` antes de qualquer coisa chegar ao banco, e o
   que você envolver em `<private>...</private>` na conversa nunca é gravado.
@@ -100,7 +101,7 @@ garantido, memória pra tudo que você esqueceria.
   mecanizar vira guard PreToolUse que *bloqueia* o comando shell violador — regra em markdown é
   wish list; hook é contrato. Com humano no portão: dry-run mostra cada regex, e ele nunca edita
   teu `settings.json` sozinho.
-- **Cross-ferramenta:** Claude Code e Codex CLI via hooks, Cursor via adapter, qualquer ferramenta via o template.
+- **Cross-ferramenta:** Claude Code, Codex CLI e Cursor CLI (`agent`) via hooks, Cursor IDE via adapter, qualquer ferramenta via o template.
 - **Skills sincronizadas entre máquinas, aprovadas por máquina:** o `amh sync` (também no
   nightly, no `amh import` e em background a cada início de sessão, no máximo a cada 10 min;
   `SESSION_SYNC=0` desliga) publica as skills de `~/.claude/skills` no hub e instala só as
@@ -130,6 +131,11 @@ garantido, memória pra tudo que você esqueceria.
   captura, sem imagens em base64, comprimidos (uns 40 MB/mês com uso pesado). Projetos de
   trabalho (`ARCHIVE_EXCLUDE`, padrão `COMMIT_DENYLIST`) ficam de fora, já que o bruto tem
   arquivos de código inteiros.
+- **Levar a memória sem usar a rede:** uma máquina que não pode enviar nada usa o backend SQLite
+  local e exporta um snapshot cifrado com [age](https://age-encryption.org), que você leva à mão e
+  junta ao hub em outra máquina com `amh merge` (sem duplicar, sem apagar, com contagem de linhas
+  conferida). O `amh work-export` captura e exporta num comando só, no macOS sob um sandbox que
+  nega todo acesso à rede.
 - **Fatos verificados contra o código:** um fato que cita um arquivo do repo é conferido toda
   noite no clone local do projeto (`verify_facts.py`); se o arquivo sumiu, o recall mostra o
   fato com um aviso e baixa a prioridade dele. Não-destrutivo: o aviso some quando o arquivo volta.
@@ -137,23 +143,41 @@ garantido, memória pra tudo que você esqueceria.
   o último trabalho num projeto foi em outra ferramenta ou outra máquina (últimas 24h), o recall
   abre com onde parou: o objetivo, o último pedido, a última resposta do agente e o estado do git
   salvo na captura (branch, commit, arquivos não commitados). Sob demanda: `get_handoff` no MCP
-  ou `amh handoff`.
+  ou `amh handoff`. O `amh continuar <claude|codex|cursor>` abre esse agente com o contexto da
+  última sessão da pasta.
+- **[Agent Console](#agent-console-opcional)** (app desktop opcional): rode Claude Code, Codex e
+  Cursor lado a lado e deixe um delegar tarefa para outro.
+- **[Capacidades por projeto](#capacidades-por-projeto):** escolha quais MCPs, skills e plugins
+  cada projeto carrega.
+- **Custo por tarefa:** o `amh cost` soma quanto cada tarefa custou no Claude Code e no Codex.
+  Uma tarefa é o projeto mais a branch do git, quando o trabalho foi numa feature branch; senão, a
+  própria sessão. A captura guarda os tokens por modelo, e o valor em dólar é calculado na hora
+  pela tabela pública de preços de API (`hooks/usage.py`): serve para comparar tarefas,
+  ferramentas e modelos, não é a sua fatura. `--by project|tool|model` reagrupa. O Cursor não
+  registra tokens e é contado à parte.
+- **Pergunte à memória pelo terminal:** `amh ask "como configuramos o backup?"` responde a partir
+  do seu histórico e cita as sessões usadas (`amh show <id>` abre uma). Só os trechos mais
+  próximos da pergunta vão para a LLM, a mesma da camada de fatos (`--llm` troca, `--context`
+  mostra o que seria enviado). Quando a memória não tem a resposta, ele diz. Sessões e fatos que
+  casam com a `COMMIT_DENYLIST` ficam fora do que é enviado, exceto na própria máquina do trabalho.
 - **MCP server** (`scripts/mcp_server.py`, stdlib puro): tools dedicadas — `recall_relevant`,
   `recent_sessions`, `get_facts`, `get_handoff`, `get_session` — pra qualquer agente MCP (Claude Code, Cursor,
   Codex) consultar a memória **on-demand, com a tarefa em mãos**, não só o recall passivo do boot.
 - **Console de memória** (`scripts/memory.py`): navegue, busque e inspecione pelo terminal —
   `stats`, `recent`, `search`, `facts`, `show`, `profile`, mais `standup` (o que você tocou
-  hoje/na semana), `health` e `log`. Instalável como comando `amh` global (`pipx install -e .`).
+  hoje/na semana), `health`, `log` e `doctor`. Instalável como comando `amh` global (`pipx install -e .`).
 - **Export em Markdown** (`amh export`): dump legível e versionável no git de fatos, resumos de
   sessão e regras aprovadas — leia, diffe e commite o que teu agente sabe. O banco continua a
   fonte de verdade; o export é a cópia auditável.
-- **Procedimentos → skills** (`amh skills`): promove fatos `procedure` (how-tos que funcionaram
+- **Procedimentos → skills** (`amh skills`, ou escolha no dashboard): promove fatos `procedure` (how-tos que funcionaram
   numa sessão real) a arquivos `SKILL.md` do Claude Code, fechando o ciclo *sessão → fato
   procedural → skill reutilizável*. Dry-run por default, e nunca sobrescreve skill existente —
   depois de criada, o arquivo é seu pra editar.
 - **Saúde & observabilidade** (`memory.py health` / `log`): reconcilia transcripts locais com o
   Supabase e vigia a taxa de erro da captura, então uma **falha silenciosa de captura aparece**
-  em vez de passar batido — memória que você *verifica*, não só confia.
+  em vez de passar batido — memória que você *verifica*, não só confia. Sessões deixadas de fora de
+  propósito aparecem à parte, não como falha. O `amh doctor` confere a instalação: runtimes, `.env`,
+  um handshake MCP de verdade e um ping no banco.
 - **Digest semanal** (`scripts/weekly_digest.py`): resumo de 7 dias entre todos os projetos
   (sem LLM), com gancho pro seu fluxo de conteúdo.
 - **Testado & medido:** uma suíte pytest offline + CI (em todo push/PR) travam o pipeline de
@@ -212,9 +236,13 @@ passa por você.** A divisão é proposital — é a defesa deste projeto contra
 
 | O quê | Quando | Nota |
 |---|---|---|
-| Import de sessões do Codex / Cursor (adapters) | toda noite | lê os transcripts locais desta máquina; pula os `codex exec` do próprio hub |
+| Sessões do Claude Code que os hooks perderam | toda noite | só relata até você definir `NIGHTLY_BACKFILL=1` ([por quê](#configurando-em-outra-máquina)) |
+| Import de sessões do Codex / Cursor / Cursor CLI (adapters) | toda noite | lê os transcripts locais desta máquina; pula os `codex exec` do próprio hub |
 | Extração de facts das sessões novas | toda noite | teto de `EXTRACT_MAX_SESSIONS` (30); `FACTS_LLM=auto` cai de llama.cpp → Codex → Claude → Cursor |
+| Fatos conferidos contra o código | toda noite | sinaliza fatos que citam um arquivo que sumiu |
 | Embeddings pendentes | toda noite | sem LLM |
+| Arquivo dos transcripts brutos | toda noite | só com `ARCHIVE_RAW=1` |
+| Sync de skills, hooks, permissões e MCPs | toda noite | instala só o que você aprovou para a máquina |
 | Defrag, padrões do perfil, `DIGEST.md` | semanal (`NIGHTLY_WEEKLY_DAY`, default domingo) | padrões ficam só *propostos* |
 
 O `amh health` mostra quando rodou por último, qual passo falhou e quantas sessões ainda
@@ -241,14 +269,19 @@ esperam extração, pra o ciclo não parar em silêncio. `amh nightly` roda agor
 ## Requisitos e ferramentas suportadas
 
 A memória em si é só Postgres, então o que é específico de ferramenta é apenas a captura e o
-recall automáticos, que vêm como hooks do Claude Code.
+recall automáticos.
 
-- **Captura + recall automáticos (os hooks):** [Claude Code](https://claude.com/claude-code).
-  Os hooks usam os eventos `SessionStart`, `Stop` e `SessionEnd`.
+| Ferramenta | Captura | Recall no início da sessão |
+|---|---|---|
+| [Claude Code](https://claude.com/claude-code) | hooks, a cada turno | sim |
+| Codex CLI | hook, a cada turno (adapter como backfill) | sim |
+| Cursor CLI (`agent`) | hook, a cada turno (adapter como backfill) | sob demanda, via MCP |
+| Cursor IDE | adapter (nightly ou `amh import`) | sob demanda, via MCP |
+
 - **Ler e consultar a memória compartilhada:** qualquer ferramenta de IA com MCP ou REST,
   por exemplo Cursor, Codex CLI, Gemini CLI ou ChatGPT, via Supabase MCP ou a REST API.
 - **Capturar de outra ferramenta:** um **adapter** varre os transcripts locais dela e sobe os
-  novos. Codex CLI e Cursor já vêm como adapters (`scripts/adapters/`); veja
+  novos (`scripts/adapters/`); veja
   [Capturar de outras ferramentas](#capturar-de-outras-ferramentas-adapters) pra adicionar mais.
 
 Também precisa:
@@ -343,6 +376,14 @@ Para também subir o histórico **anterior** do Claude Code daquela máquina (se
 hooks), rode `python3 scripts/backfill_sessions.py --dry-run` para prever, depois sem a flag para
 enviar. É idempotente (pula as sessões que já estão no Supabase).
 
+Sessões abertas com `AMH_NO_CAPTURE=1` (benchmarks, rotinas agendadas que você não quer como
+memória) nunca são gravadas. Os hooks anotam o ID delas em `.capture-exclusions.jsonl` (local, fora
+do git: ID, conta, motivo e data, sem conteúdo), então o backfill as pula e o `amh health` não as
+conta como faltando. As abertas assim **antes** de esse arquivo existir não estão nele: revise o
+dry-run e registre-as com `--exclude-from revisadas.json --apply`. Depois, defina
+`NIGHTLY_BACKFILL=1` no `.env` para o job noturno importar o que os hooks perderam; sem isso, esse
+passo só relata. Uma sessão que falha 3 vezes fica suspensa até o `--retry-failed`.
+
 ## Capturar de outras ferramentas (adapters)
 
 Os hooks do Claude Code são um caminho de captura. Ferramentas sem hooks de ciclo de vida são
@@ -391,20 +432,26 @@ recall, busca e fatos tratam todas as ferramentas igual.
 | `WORKSPACE_ROOTS` | hooks, adapters | onde ficam os projetos, separados por `:` (default `~/Development`). Pasta sem git dentro dela vira o primeiro segmento |
 | `PROJECT_ALIASES` | hooks, extração | pares `glob=chave`, ex.: `shop-app-clone*=shop-app`, pra clones que só existem em outra máquina |
 | `EXTRACT_MAX_SESSIONS` | extract_facts.py, nightly.py | sessões por rodada (default do nightly 30; 0 = sem teto) |
+| `FACTS_LLM`, `FACTS_CHAIN` | fatos, `amh ask`, perfil | qual LLM usar e a ordem do fallback no `auto` (veja [Fatos](#fatos-e-preferências-opcional-fase-4)) |
+| `NIGHTLY_BACKFILL` | nightly.py | `1` deixa o job noturno importar as sessões do Claude Code que os hooks perderam; senão, só relata |
+| `CAPTURE_SKIP_PATHS` | captura do Cursor CLI | pastas cujos chats nunca são capturados |
+| `ARCHIVE_RAW`, `ARCHIVE_EXCLUDE` | archive_transcripts.py | `1` liga o arquivo dos transcripts brutos; nomes que ficam de fora (padrão `COMMIT_DENYLIST`) |
+| `SNAPSHOT_AGE_RECIPIENT`, `SNAPSHOT_AGE_IDENTITY` | snapshot.py | chave pública age para exportar, arquivo da chave privada para juntar |
+| `SSL_CERT_FILE` | todos os módulos | certificados CA, para Pythons atrás de inspeção TLS |
 | `NIGHTLY_WEEKLY_DAY` | nightly.py | 0=seg … 6=dom (default 6) pra defrag/perfil/digest |
-| `MEM_BACKEND` | todos os módulos (store) | `supabase` (padrão) ou `sqlite` (experimental, veja abaixo) |
-| `MEM_DB` | backend sqlite | arquivo do banco (padrão `~/.local/share/agent-memory-hub/mem.db`) |
+| `AMH_BACKEND` | todos os módulos (store) | `supabase` (padrão) ou `sqlite` (experimental, veja abaixo); o antigo `MEM_BACKEND` ainda é lido como fallback |
+| `AMH_DB` | backend sqlite | arquivo do banco (padrão `~/.local/share/agent-memory-hub/mem.db`); o antigo `MEM_DB` ainda é lido como fallback |
 
-**Backend SQLite local (experimental).** `MEM_BACKEND=sqlite` guarda a memória num arquivo
+**Backend SQLite local (experimental).** `AMH_BACKEND=sqlite` guarda a memória num arquivo
 local por máquina em vez do Supabase: as mesmas operações, full-text pelo FTS5 e busca vetorial
 pelo [sqlite-vec](https://github.com/asg017/sqlite-vec) quando ele carrega (senão, um fallback em
-Python puro, mais lento). Ainda não há sincronização entre máquinas, e o vetor da consulta ainda
-vem da Edge Function `embed`. Para testar com os seus dados, copie o Supabase para um arquivo
+Python puro, mais lento). Não há sincronização automática entre máquinas: você leva um snapshot
+cifrado (`amh snapshot` / `amh merge`). O vetor da consulta ainda vem da Edge Function `embed`. Para testar com os seus dados, copie o Supabase para um arquivo
 (o Supabase só é lido) e rode os evals contra ele:
 
 ```bash
 python3 scripts/copy_store.py --db /tmp/mem.db
-MEM_BACKEND=sqlite MEM_DB=/tmp/mem.db python3 scripts/eval_recall.py --auto 60 --spread
+AMH_BACKEND=sqlite AMH_DB=/tmp/mem.db python3 scripts/eval_recall.py --auto 60 --spread
 ```
 
 **Chave de projeto.** O projeto de uma sessão é o nome do repositório no remote do git, então
@@ -418,18 +465,20 @@ injetado sozinho). Pra re-chavear um banco existente: `python3 scripts/migrate_p
 
 - **Console:** `python3 scripts/memory.py` abre um prompt interativo, ou use como subcomandos:
   `stats`, `recent [N]`, `search [--project P] "<q>"`, `facts [projeto]`, `show <id>`,
-  `standup [today|yesterday|week]`, `health`, `log [N]`. Stdlib puro, sem servidor, sem key num
+  `standup [today|yesterday|week]`, `health`, `log [N]` e outros (`amh help` lista todos). Stdlib puro, sem servidor, sem key num
   browser. Dá pra usar um alias
-  (`alias mem='python3 /CAMINHO/ABS/agent-memory-hub/scripts/memory.py'`) ou instalar o comando
+  (`alias amh='python3 /CAMINHO/ABS/agent-memory-hub/scripts/memory.py'`) ou instalar o comando
   `amh` de verdade a partir do clone: `pipx install -e .` (ou `pip install -e .`). O modo editable
   mantém os arquivos no clone, então config e `amh health` resolvem normal; a config é lida de
   `$AGENT_MEMORY_HUB_ENV`, depois `~/.config/agent-memory-hub/.env`, depois o `.env` do repo.
 - **MCP server (dedicado):** `scripts/mcp_server.py` expõe `recall_relevant`, `recent_sessions`,
-  `get_facts`, `get_session` via stdio/JSON-RPC (stdlib puro, sem deps), pra qualquer agente
-  consultar a memória **on-demand com a tarefa no contexto** — não só o recall passivo do início:
+  `get_facts`, `get_handoff`, `get_session` via stdio/JSON-RPC (stdlib puro, sem deps), pra qualquer
+  agente consultar a memória **on-demand com a tarefa no contexto** — não só o recall passivo do
+  início. O `recall_relevant` devolve o trecho que casou, não o começo do transcript:
   ```bash
   claude mcp add --scope user agent-memory-hub -- python3 /CAMINHO/ABS/agent-memory-hub/scripts/mcp_server.py
   ```
+  No Codex e no Cursor, o `scripts/install_mcp.py` registra (`--dry-run`, `--uninstall`, `--verify`).
 - **Supabase MCP:** peça ao agente. Ele roda SQL via Supabase MCP.
 - **REST full-text:** `GET /rest/v1/sessions?content_tsv=fts(simple).<termo>` com a secret key.
 - **Filtros:** por `project`, `machine`, `started_at`, `session_id`.
@@ -501,6 +550,27 @@ corpus — o ponto é que dá pra *medir* os seus com um comando. (O harness tam
 "melhoria" plausível: peso de recência, medido em −27 a −45 pp de hit@1, rejeitado. Ver
 `docs/00-design-decisions.md`.)
 
+## Eval de resultado (a memória melhora a resposta?)
+
+O hit@k diz que a sessão certa voltou; não diz que a resposta melhorou. O
+[`scripts/eval_answers.py`](scripts/eval_answers.py) mede a resposta em si, com e sem o hub, nas
+mesmas perguntas, com um juiz que não sabe qual é qual:
+
+```bash
+python3 scripts/eval_answers.py --cases 30 --llm claude
+```
+
+Medido no corpus do autor (30 sessões pessoais, Claude respondendo e julgando, out/2026):
+
+| | nota | certa | parcial | errada | não sabe |
+|---|---|---|---|---|---|
+| com o hub | 0,57 | 46,7% | 20,0% | 6,7% | 26,7% |
+| sem | 0,07 | 0,0% | 13,3% | 0,0% | 86,7% |
+
+Pareado: o hub respondeu melhor em 18 perguntas, pior em 1 e empatou em 11. Com 30 casos, as taxas
+variam alguns pontos entre amostras; o que vale ler é a direção. Sessões que casam com a
+`COMMIT_DENYLIST` nunca entram na amostra.
+
 ## Fatos e preferências (opcional, Fase 4)
 
 Tudo acima funciona **sem nenhuma LLM** (a parte "semântica" usa o `gte-small` embarcado, não
@@ -517,34 +587,72 @@ injetar os fatos relevantes (projeto atual + globais) no topo do digest.
    - `ollama`: local, grátis, privado (precisa do Ollama rodando).
    - `gemini`: free tier do Google AI Studio (`GEMINI_API_KEY`).
    - `openai`: OpenAI ou qualquer endpoint compatível (Groq, OpenRouter, local).
+   - `llmswitch`: um gateway local, só modelos locais e sem fallback
+     ([detalhes](docs/extracao-via-llm-switch.md)).
+   - `codex`, `claude`, `cursor`: a CLI já instalada e logada (usa o seu plano).
+   - `auto`: tenta a `FACTS_CHAIN` em ordem (padrão `llamacpp,codex,claude,cursor`). Se o modelo
+     local estiver fora do ar, trechos das suas sessões vão para o próximo; escolha um provedor
+     local pelo nome para evitar isso.
    - `off` (default): desligado; o resto da ferramenta não muda.
 3. Rode `python3 scripts/extract_facts.py` (coloque num cron pra processar novas sessões).
 
 ## Capacidades por projeto
 
-Escolha quais MCPs, skills, hooks e plugins cada projeto recebe — um repo de estudo inicia com
-um MCP em vez de cem. Medido no Claude Code 2.1.341: 104 → 1 MCP, 48 → 5–8 processos filhos,
-~4,7 GiB → ~120 MiB de RSS dos filhos (a maior parte, hooks dos plugins de segurança, mantidos
-ligados de propósito), 34 s → 3,6 s para iniciar, sem mudar nada da sua config global (um `--settings`
-gerado por projeto; skills via `skillOverrides`, servidores via `deniedMcpServers`, plugins
-via `enabledPlugins`).
+Escolha quais MCPs, skills, hooks e plugins cada projeto recebe, combinando perfis prontos
+(`base`, `web`, `mobile-core`, `database`...) e ajustes por item. Nada muda na sua config global:
+cada projeto ganha um arquivo de `--settings` gerado. Medido neste repo com o Claude Code 2.1.352
+(medianas de 3 rodadas, modo híbrido, o padrão):
+
+| | tudo ligado | selecionado |
+|---|---|---|
+| MCPs / skills | 105 / 654 | 17 / 61 |
+| Primeira requisição (interativo) | 232 KB | 166 KB |
+| Tempo para iniciar (`claude -p`) | 6,7 s | 3,0 s |
+| Memória da árvore de processos (`claude -p`) | 3,0 GiB | 0,35 GiB |
+
+12 dos 17 MCPs restantes são conectores do claude.ai, que o modo híbrido mantém; o estrito os
+remove. Por enquanto, só no Claude Code: Codex e Cursor ainda não têm adaptador.
 
 ```bash
 amh capabilities publish            # dentro do projeto: inventário para o dashboard (sem segredos)
 amh project set --profiles base,learning && amh project approve
 amh launch claude                   # inicia com a seleção aprovada; --resume etc. passam intactos
-amh project verify --bench          # sessão real: desejado x observado
+amh project verify --bench          # sessão real (uma chamada curta ao modelo): desejado x observado
+amh capabilities redundancy         # só leitura: quais skills e MCPs se sobrepõem
 ```
 
 Ou marque na aba **Capacidades** do dashboard. Sem config aprovada = inicia como hoje; funciona
 offline a partir de um cache verificado. Detalhes, matriz de compatibilidade e limites:
 [docs/capabilities.md](docs/capabilities.md).
 
+## Agent Console (opcional)
+
+Um app desktop (Electron, em [`app/`](app)) que conduz Claude Code, Codex e Cursor pelo
+[Agent Client Protocol](https://agentclientprotocol.com), com a memória compartilhada por trás:
+
+- **Todas as sessões numa janela,** inclusive as do Claude Code e do Codex abertas num terminal
+  comum, e quais estão esperando uma permissão. As sessões abrem num modo que pergunta antes.
+- **Delegação:** uma sessão passa uma tarefa para outro agente e é acordada com o resultado. No
+  projeto, o agente só escreve nos caminhos que você listou; quem garante é o sandbox do macOS, não
+  o prompt, e sem ele a tarefa não roda. O `install_mcp.py` permite delegar de um terminal também.
+- **Continuar em outro lugar:** leve uma sessão para outro agente com um pacote de contexto, ou
+  retome uma do histórico de qualquer máquina ou ferramenta. Uma tarefa pode ter sua própria worktree.
+- **Pelo terminal:** o `amh app` lista as sessões, mostra o que cada uma fez e responde pedidos de
+  permissão, útil por SSH.
+
+```bash
+cd app && npm install && npm start    # precisa de Node; rode install_mcp.py depois do build para delegar do terminal
+```
+
+Experimental e desenvolvido no macOS. A interface é em português.
+
 ## Dashboard (opcional)
 
 Uma visão web da memória compartilhada, instalável como PWA: operação (passos do nightly,
 captura por máquina, fila de extração, skills instaladas), fatos com confiança decaída, busca
-de sessões, revisão do perfil com aprovar/rejeitar e consumo de tokens do recall. O estado
+de sessões, revisão do perfil com aprovar/rejeitar, consumo de tokens do recall, aprovação dos
+itens sincronizados por máquina, promoção de procedimentos a skills e as capacidades de cada
+projeto. O estado
 local de cada máquina chega por uma linha em `ops_status` que o hook de captura envia (com
 throttle). FastAPI, mesma origem, token bearer, publicado atrás de um Cloudflare Tunnel — veja
 [`dashboard/README.md`](dashboard/README.md).
