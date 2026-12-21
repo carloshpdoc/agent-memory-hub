@@ -684,6 +684,10 @@ works offline from a verified cache. Details, compatibility matrix and limits:
 A desktop app (Electron, in [`app/`](app)) that drives Claude Code, Codex and Cursor over the
 [Agent Client Protocol](https://agentclientprotocol.com), with the shared memory behind it:
 
+![Agent Console: a Claude Code session delegated the tests to Codex, which is waiting for a permission](docs/demo/agent-console.jpg)
+
+> _The real interface with made-up data._
+
 - **Every session in one window,** including Claude Code and Codex sessions opened in a normal
   terminal, and which ones are waiting for a permission. Sessions open in an asking mode.
 - **Delegation:** a session hands a task to another agent and is woken with the result. The

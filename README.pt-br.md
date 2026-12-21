@@ -630,6 +630,10 @@ offline a partir de um cache verificado. Detalhes, matriz de compatibilidade e l
 Um app desktop (Electron, em [`app/`](app)) que conduz Claude Code, Codex e Cursor pelo
 [Agent Client Protocol](https://agentclientprotocol.com), com a memória compartilhada por trás:
 
+![Agent Console: uma sessão do Claude Code delegou os testes ao Codex, que espera uma permissão](docs/demo/agent-console.jpg)
+
+> _A interface real, com dados fictícios._
+
 - **Todas as sessões numa janela,** inclusive as do Claude Code e do Codex abertas num terminal
   comum, e quais estão esperando uma permissão. As sessões abrem num modo que pergunta antes.
 - **Delegação:** uma sessão passa uma tarefa para outro agente e é acordada com o resultado. No
