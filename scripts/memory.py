@@ -32,6 +32,7 @@ import re
 import subprocess
 import sys
 import unicodedata
+from collections import Counter
 from datetime import datetime, timedelta, timezone
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -211,6 +212,8 @@ def cmd_standup(args):
 def cmd_log(args):
     """Ultimas N linhas do log de captura (default 20), colorizadas por status."""
     n = int(args[0]) if args and args[0].isdigit() else 20
+    sys.path.insert(0, os.path.join(REPO, "hooks"))
+    from ops_snapshot import is_error_line
     log = os.path.join(REPO, "hooks", "capture.log")
     try:
         with open(log) as f:
@@ -221,20 +224,10 @@ def cmd_log(args):
         ln = ln.rstrip()
         if "OK sessao" in ln:
             print(green(ln))
-        elif "stdin invalido" in ln or "HTTPError" in ln or "erro ao salvar" in ln:
+        elif is_error_line(ln):
             print(yellow(ln))
         else:
             print(dim(ln))
-
-
-def _local_main_sessions():
-    """session_id -> path de toda sessao principal em ~/.claude*/projects (todos os config dirs)."""
-    home = os.path.expanduser("~")
-    out = {}
-    for d in glob.glob(os.path.join(home, ".claude*", "projects")):
-        for f in glob.glob(os.path.join(d, "*", "*.jsonl")):
-            out[os.path.splitext(os.path.basename(f))[0]] = f
-    return out
 
 
 def _local_sessions_with_subagents():
@@ -493,31 +486,15 @@ def cmd_health(_args):
     print(bold("agent-memory-hub · health") + "\n")
 
     sys.path.insert(0, os.path.join(REPO, "hooks"))
-    from capture_session import is_internal, parse_transcript  # o mesmo parsing e filtro do hook
-
-    local = _local_main_sessions()
-    saved = S.session_ids()
-    # so conta como "faltando" o que a captura gravaria: sessoes vazias e as internas do hub
-    # (extracao, avaliacao, amh ask) ficam de fora de proposito
-    missing, empty, internal = [], 0, 0
-    for sid, path in local.items():
-        if sid in saved:
-            continue
-        content, *_, user_texts = parse_transcript(path)
-        if not content:
-            empty += 1
-        elif is_internal(user_texts):
-            internal += 1
-        else:
-            missing.append(sid)
-    total = len(local) - empty - internal
-    frac = (total - len(missing)) / total if total else 1.0
-    mark = green("✓") if not missing else yellow("⚠")
-    ignored = ", ".join(f"{n} {what}" for n, what in ((empty, "vazias"), (internal, "internas do hub")) if n)
-    print(f"{mark} cobertura   {_bar(frac)} {total - len(missing)}/{total} sessões locais salvas"
-          + (dim(f"  ({ignored} ignoradas)") if ignored else ""))
-    if missing:
-        print(dim(f"    {len(missing)} faltando → python3 scripts/backfill_sessions.py"))
+    import backfill_sessions as B   # a mesma classificação do backfill: os números têm que bater
+    from ops_snapshot import is_error_line
+    from exclusions import ExclusionsError
+    try:
+        groups, state = B.survey(S.session_ids())
+    except (ExclusionsError, B.StateError) as e:
+        print(f"{yellow('⚠')} cobertura   não dá para medir: {e}")
+    else:
+        _health_coverage(B, {g: len(v) for g, v in groups.items()}, groups, state)
 
     log = os.path.join(REPO, "hooks", "capture.log")
     cutoff = (datetime.now(timezone.utc) - timedelta(hours=24)).isoformat()
@@ -525,8 +502,7 @@ def cmd_health(_args):
         with open(log) as f:
             recent = [ln for ln in f if ln[:32] >= cutoff]  # ISO ordena lexicograficamente
         ok = sum("OK sessao" in ln for ln in recent)
-        err = sum(("stdin invalido" in ln or "HTTPError" in ln or "erro ao salvar" in ln)
-                  for ln in recent)
+        err = sum(is_error_line(ln) for ln in recent)
         mark = green("✓") if err == 0 else yellow("⚠")
         print(f"{mark} captura     últimas 24h: {green(ok)} ok, {yellow(err) if err else err} erros")
         if err:
@@ -547,6 +523,27 @@ def cmd_health(_args):
     _health_nightly()
 
     print(dim("\natalhos: search <termo> · recent · stats · profile · `DIGEST.md` (resumo)"))
+
+
+def _health_coverage(B, n, groups, state):
+    """So entra na conta o que a captura gravaria: exclusoes de proposito, sessoes vazias e as
+    internas do hub (extracao, avaliacao, amh ask) aparecem, mas nao sao falha."""
+    pending = n["eligible"] + n["failed"] + n["unknown"]
+    total = n["saved"] + pending
+    mark = yellow("⚠") if pending else green("✓")
+    print(f"{mark} cobertura   {_bar(n['saved'] / total if total else 1.0)} {n['saved']}/{total} sessões locais salvas")
+    aside = [f"{n[g]} {B.LABELS[g]}" for g in ("excluded", "internal", "empty") if n[g]]
+    if aside:
+        print(dim(f"    não contam: {', '.join(aside)}"))
+    if n["eligible"]:
+        print(dim(f"    {n['eligible']} elegíveis ainda não capturadas → python3 scripts/backfill_sessions.py --dry-run"))
+    if n["failed"]:
+        parked = sum(state[B.key_of(t)]["attempts"] >= B.MAX_ATTEMPTS for t, _ in groups["failed"])
+        why = ", ".join(f"{c}x {w}" for w, c in Counter(w for _, w in groups["failed"]).most_common(3))
+        print(dim(f"    {n['failed']} com falha de captura, {parked} suspensas ({why})"))
+    if n["unknown"]:
+        why = ", ".join(f"{c}x {w}" for w, c in Counter(w for _, w in groups["unknown"]).most_common(3))
+        print(dim(f"    {n['unknown']} sem classificação, não importadas ({why})"))
 
 
 def _health_nightly():

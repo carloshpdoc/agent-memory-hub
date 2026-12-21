@@ -24,6 +24,7 @@ from datetime import datetime, timezone
 from project_key import project_key
 from usage import claude_usage
 from handoff import git_snapshot
+import exclusions
 import ops_snapshot
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -297,16 +298,37 @@ def read_payload(stream, label=""):
     return payload
 
 
+def report(status, detail=""):
+    """Resultado para o backfill (uma linha JSON no stdout). Na captura ao vivo não imprime nada."""
+    if os.environ.get("AMH_CAPTURE_SOURCE") == "backfill":
+        print(json.dumps({"amh_capture": status, "detail": detail}))
+
+
+def http_error_label(code, body):
+    """"HTTP 500 (57014)": status e código do Postgres, sem o corpo da resposta."""
+    m = re.search(rb'"code"\s*:\s*"(\w{1,12})"', body)
+    return f"HTTP {code}" + (f" ({m.group(1).decode()})" if m else "")
+
+
 def main():
     # Guard anti-recursao: o provider CLI de extract_facts.py (claude -p / codex /
     # cursor-agent) dispara Stop/SessionEnd. Sem isso, cada extracao viraria uma
     # sessao capturada, que geraria facts, que rodaria outra sessao... loop.
-    if os.environ.get("AMH_NO_CAPTURE") == "1":
-        return 0
+    # A sessao fica no registro de exclusoes: o backfill so ve a transcricao, nao a variavel.
+    no_capture = os.environ.get("AMH_NO_CAPTURE") == "1"
     try:
         payload = read_payload(sys.stdin)
     except Exception as e:
         log(f"stdin invalido: {e}")
+        report("erro", "stdin invalido")
+        return 0
+    if not isinstance(payload, dict):
+        log(f"stdin invalido: {type(payload).__name__} em vez de objeto")
+        report("erro", "stdin invalido")
+        return 0
+    if no_capture:
+        exclusions.record_from_hook(payload, log)
+        report("pulada", "AMH_NO_CAPTURE")
         return 0
 
     session_id = payload.get("session_id")
@@ -322,6 +344,7 @@ def main():
     store = get_store()
     if not store.configured:
         log("store sem configuração (SUPABASE_URL/SECRET_KEY ausentes no .env)")
+        report("erro", "store sem configuração")
         return 0
 
     if is_cursor_cli(transcript_path):
@@ -330,9 +353,11 @@ def main():
     content, n_user, n_assistant, first_ts, last_ts, user_texts = parse_transcript(transcript_path)
     if not content:
         log(f"sessao {session_id} sem conteudo textual; nada a salvar")
+        report("pulada", "vazia")
         return 0
     if is_internal(user_texts):
         log(f"sessao {session_id} interna do hub; nada a salvar")
+        report("pulada", "interna")
         return 0
     summary = build_summary(user_texts, n_user, n_assistant)
 
@@ -363,10 +388,15 @@ def main():
         status = store.upsert_session(strip_nul(row))
         log(f"OK sessao {session_id} salva ({n_user}u/{n_assistant}a, "
             f"{len(content)} chars) HTTP {status}")
+        report("salva")
     except urllib.error.HTTPError as e:
-        log(f"HTTPError {e.code} ao salvar {session_id}: {e.read()[:300]}")
+        # so status e codigo: o corpo de um erro do Postgres pode trazer a linha recusada (conteudo)
+        label = http_error_label(e.code, e.read())
+        log(f"HTTPError {e.code} ao salvar {session_id}: {label}")
+        report("erro", label)
     except Exception as e:
         log(f"erro ao salvar {session_id}: {type(e).__name__} {e}")
+        report("erro", type(e).__name__)
     ops_snapshot.push({**env, **os.environ})
     return 0
 

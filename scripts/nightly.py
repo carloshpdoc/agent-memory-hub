@@ -9,7 +9,8 @@ outcome in nightly-status.json, which `amh health` reports.
 
 Every night:
   1. claude    import Claude Code sessions the hook missed, e.g. headless scheduled
-               runs (scripts/backfill_sessions.py)
+               runs (scripts/backfill_sessions.py); only reports until
+               NIGHTLY_BACKFILL=1 (see backfill_mode)
   2. codex     import new Codex CLI sessions (scripts/adapters/codex.py)
   3. cursor    import new Cursor sessions (scripts/adapters/cursor.py)
   4. cursor_cli import new Cursor CLI chats (scripts/adapters/cursor_cli.py)
@@ -43,11 +44,19 @@ LOCK_PATH = os.path.join(REPO, ".nightly.lock")
 STEP_MINUTES = {"claude": 15, "codex": 10, "cursor": 10, "cursor_cli": 10, "extract": 120, "verify": 10, "embed": 15, "archive": 20, "sync": 5, "defrag": 60, "profile": 30, "digest": 10}
 
 
+def backfill_mode():
+    """O passo claude só importa com NIGHTLY_BACKFILL=1 (ambiente ou .env); sem isso, só relata. Ligar
+    depois de conferir `backfill_sessions.py --dry-run`: sessões antigas abertas com AMH_NO_CAPTURE
+    não estão no registro de exclusões e seriam importadas."""
+    from store import config
+    return [] if config.get("NIGHTLY_BACKFILL") == "1" else ["--report-only"]
+
+
 def steps(weekly):
     py = sys.executable
     adapters = os.path.join(HERE, "adapters")
     plan = [
-        ("claude", [py, os.path.join(HERE, "backfill_sessions.py")], {}),
+        ("claude", [py, os.path.join(HERE, "backfill_sessions.py"), *backfill_mode()], {}),
         ("codex", [py, os.path.join(adapters, "codex.py")], {}),
         ("cursor", [py, os.path.join(adapters, "cursor.py")], {}),
         ("cursor_cli", [py, os.path.join(adapters, "cursor_cli.py")], {}),

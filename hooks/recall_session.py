@@ -259,11 +259,17 @@ def start_background_sync(env):
 def main():
     # mesmo guard do capture: as chamadas `claude -p` do extract/defrag/profile nao
     # devem receber ~1.4k tokens de recall em cada prompt
-    if os.environ.get("AMH_NO_CAPTURE") == "1":
-        return 0
+    no_capture = os.environ.get("AMH_NO_CAPTURE") == "1"
     try:
         payload = json.load(sys.stdin)
     except Exception:
+        return 0
+    if not isinstance(payload, dict):
+        return 0
+    if no_capture:   # registra ja na abertura: a sessao pode ser morta antes do Stop/SessionEnd
+        from capture_session import log as capture_log
+        import exclusions
+        exclusions.record_from_hook(payload, capture_log)
         return 0
 
     source = payload.get("source", "startup")

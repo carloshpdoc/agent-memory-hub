@@ -19,6 +19,8 @@ import sys
 import time
 from datetime import datetime, timedelta, timezone
 
+import exclusions
+
 HERE = os.path.dirname(os.path.abspath(__file__))
 REPO = os.path.dirname(HERE)
 CAPTURE_LOG = os.path.join(HERE, "capture.log")
@@ -28,6 +30,11 @@ STAMP_PATH = os.path.join(HERE, ".ops_pushed")
 SKILL_DIRS = ("~/.claude/skills", "~/.claude-work/skills")
 RECALL_KEEP = 200       # ultimas injecoes enviadas (so contagens, sem o texto dos fatos)
 TAIL_BYTES = 2_000_000  # os logs crescem sem limite; so o fim interessa
+
+
+def is_error_line(ln):
+    """Linha do capture.log que conta como erro (amh health, amh log e snapshot do dashboard)."""
+    return any(m in ln for m in ("stdin invalido", "HTTPError", "erro ao salvar", exclusions.FAILED_MARK))
 
 
 def _tail_lines(path):
@@ -50,7 +57,7 @@ def capture_stats(now):
     for ln in _tail_lines(CAPTURE_LOG):
         ts = ln[:32]
         is_ok = "OK sessao" in ln
-        is_err = "stdin invalido" in ln or "HTTPError" in ln or "erro ao salvar" in ln
+        is_err = is_error_line(ln)
         if is_ok:
             last_ok = ts
         if is_err:

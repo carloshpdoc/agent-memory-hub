@@ -348,6 +348,14 @@ only where you enable it.
 
 To also upload that machine's **prior** Claude Code history (sessions from before the hooks),
 run `python3 scripts/backfill_sessions.py --dry-run` to preview, then without the flag to upload.
+
+Sessions opened with `AMH_NO_CAPTURE=1` (benchmarks, scheduled runs you don't want as memory) are
+never stored. The hooks write their ids to `.capture-exclusions.jsonl` (local, gitignored: ids,
+account, reason and time, no content), so the backfill skips them and `amh health` does not count
+them as missing. Sessions opened that way **before** this file existed are not in it: review the
+dry run and record them with `--exclude-from reviewed.json --apply`. Then set `NIGHTLY_BACKFILL=1`
+in `.env` to let the nightly job import what the hooks missed; without it that step only reports.
+A session that fails 3 times is parked until `--retry-failed`.
 It is idempotent (skips sessions already in Supabase).
 
 ## Capture from other tools (adapters)
