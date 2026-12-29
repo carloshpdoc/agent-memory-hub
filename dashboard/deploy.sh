@@ -5,7 +5,7 @@
 #   3. roda provision-remote.sh no servidor (cria user/venv/.env/systemd, (re)start)
 #   4. com --expose: roda expose-cloudflare.sh (ingress + DNS) — outward-facing
 #
-# Na 1a vez, SUPABASE_URL/SUPABASE_SECRET_KEY do .env local vao num .env.bootstrap
+# As variaveis do backend em uso (AMH_BACKEND do .env local) vao num .env.bootstrap
 # (chmod 600, pelo tunel SSM) que o provision consome e apaga.
 #
 # Uso:
@@ -49,10 +49,16 @@ mkdir -p "$STAGE/lib"
 cp -R "$REPO/hooks/recall_session.py" "$REPO/hooks/project_key.py" \
    "$REPO/hooks/handoff.py" "$REPO/scripts/store" "$REPO/scripts/capabilities" "$STAGE/lib/"
 
-SUPA_URL="$(env_value SUPABASE_URL)"
-SUPA_KEY="$(env_value SUPABASE_SECRET_KEY)"
-[[ -n "$SUPA_URL" && -n "$SUPA_KEY" ]] || { echo "ERRO: SUPABASE_URL/SUPABASE_SECRET_KEY ausentes em $REPO/.env" >&2; exit 1; }
-( umask 077; printf 'SUPABASE_URL=%s\nSUPABASE_SECRET_KEY=%s\n' "$SUPA_URL" "$SUPA_KEY" > "$STAGE/.env.bootstrap" )
+BACKEND="$(env_value AMH_BACKEND)"; BACKEND="${BACKEND:-supabase}"
+case "$BACKEND" in
+  supabase) URL_VAR=SUPABASE_URL; KEY_VAR=SUPABASE_SECRET_KEY; BASE="$(env_value SUPABASE_URL)" ;;
+  # no mesmo servidor da API: fala por loopback, sem passar pelo tunel
+  postgrest) URL_VAR=AMH_API_URL; KEY_VAR=AMH_API_KEY; BASE="http://127.0.0.1:${AMH_API_PORT:-8097}" ;;
+  *) echo "ERRO: o dashboard nao roda com AMH_BACKEND=$BACKEND" >&2; exit 1 ;;
+esac
+SECRET="$(env_value "$KEY_VAR")"
+[[ -n "$BASE" && -n "$SECRET" ]] || { echo "ERRO: $URL_VAR/$KEY_VAR ausentes em $REPO/.env" >&2; exit 1; }
+( umask 077; printf 'AMH_BACKEND=%s\n%s=%s\n%s=%s\n' "$BACKEND" "$URL_VAR" "$BASE" "$KEY_VAR" "$SECRET" > "$STAGE/.env.bootstrap" )
 
 cat > "$WRAP" <<EOF
 #!/usr/bin/env bash

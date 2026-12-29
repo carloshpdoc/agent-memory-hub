@@ -51,7 +51,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 REPO = os.path.dirname(HERE)
 sys.path.insert(0, HERE)
 sys.path.insert(0, os.path.join(REPO, "hooks"))
-from store import get_store  # noqa: E402
+from store import get_store, missing_config  # noqa: E402
 from capture_session import LOG_PATH, is_internal, parse_transcript  # noqa: E402
 import capture_state  # noqa: E402
 import exclusions  # noqa: E402
@@ -274,7 +274,7 @@ def exclude_reviewed(path, saved, apply):
 def run(a):
     store = get_store()
     if not store.configured:
-        print("ERRO: SUPABASE_URL/SECRET_KEY ausentes", file=sys.stderr)
+        print(f"ERRO: faltam no .env: {', '.join(missing_config())}", file=sys.stderr)
         return 1
     saved = store.session_ids()   # sempre consulta, p/ preview e dedup corretos
     if a.exclude_from:

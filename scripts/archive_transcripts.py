@@ -36,7 +36,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 REPO = os.path.dirname(HERE)
 sys.path.insert(0, os.path.join(HERE, "adapters"))
 from memory_client import ENV  # noqa: E402
-from store import get_store  # noqa: E402
+from store import get_store, missing_config  # noqa: E402
 from capture_session import sanitize_text  # noqa: E402
 from project_key import project_key  # noqa: E402
 import codex  # noqa: E402
@@ -134,7 +134,7 @@ def main(argv):
         return 0
     store = get_store()
     if not store.configured:
-        print("ERRO: SUPABASE_URL/SECRET_KEY ausentes", file=sys.stderr)
+        print(f"ERRO: faltam no .env: {', '.join(missing_config())}", file=sys.stderr)
         return 1
     bucket = env.get("ARCHIVE_BUCKET") or "transcripts"
     raw_terms = env.get("ARCHIVE_EXCLUDE") if "ARCHIVE_EXCLUDE" in env else env.get("COMMIT_DENYLIST")

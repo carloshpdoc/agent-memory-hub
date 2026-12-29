@@ -34,12 +34,12 @@ from fastapi.staticfiles import StaticFiles  # noqa: E402
 
 from capabilities import repo as caps_repo, web as caps_web  # noqa: E402
 from recall_session import decayed_conf  # noqa: E402
-from store import config, get_store  # noqa: E402
+from store import config, get_store, missing_config  # noqa: E402
 
 S = get_store()
 TOKEN = config.get("DASHBOARD_TOKEN")
 if not TOKEN or not S.configured:
-    raise SystemExit("DASHBOARD_TOKEN, SUPABASE_URL e SUPABASE_SECRET_KEY sao obrigatorios")
+    raise SystemExit("faltam: " + ", ".join(([] if TOKEN else ["DASHBOARD_TOKEN"]) + missing_config()))
 
 STATIC = os.path.join(HERE, "static")
 PATTERN_STATUSES = ("proposed", "approved", "rejected")

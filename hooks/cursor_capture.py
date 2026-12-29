@@ -26,6 +26,7 @@ sys.path.insert(0, os.path.join(REPO, "scripts", "adapters"))
 from capture_session import config, get_store, log, read_payload  # noqa: E402
 from codex_capture import detach  # noqa: E402
 from handoff import git_snapshot  # noqa: E402
+from store import missing_config  # noqa: E402
 import cursor_cli  # noqa: E402
 
 
@@ -41,7 +42,7 @@ def main():
         return 0
     store = get_store()
     if not store.configured:
-        log("cursor-cli: SUPABASE_URL/SECRET_KEY ausentes no .env")
+        log(f"cursor-cli: faltam no .env: {', '.join(missing_config())}")
         return 0
     cwd = next(iter(payload.get("workspace_roots") or []), None) or payload.get("cwd")
     try:

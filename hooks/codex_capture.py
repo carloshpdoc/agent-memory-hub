@@ -26,6 +26,7 @@ from capture_session import config, log  # noqa: E402
 from handoff import git_snapshot  # noqa: E402
 import codex  # noqa: E402  (parse, is_internal, build_row)
 from capture_session import get_store, read_payload, strip_nul  # noqa: E402
+from store import missing_config  # noqa: E402
 
 
 def detach(foreground_env="AMH_CODEX_FOREGROUND"):
@@ -71,7 +72,7 @@ def main():
     env = config.ENV
     store = get_store()
     if not store.configured:
-        log("codex: SUPABASE_URL/SECRET_KEY ausentes no .env")
+        log(f"codex: faltam no .env: {', '.join(missing_config())}")
         return 0
     meta = {"hook_reason": payload.get("hook_event_name") or "Stop",
             "git": git_snapshot(cwd) if cwd else None}

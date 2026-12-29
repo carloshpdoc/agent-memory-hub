@@ -18,17 +18,23 @@ git pull --ff-only 2>/dev/null || echo "    (sem pull: sem remote/branch limpo)"
 echo "==> .env"
 if [ ! -f .env ]; then
   cp .env.example .env
-  echo "    Criei .env a partir do exemplo. PREENCHA SUPABASE_URL e SUPABASE_SECRET_KEY e rode de novo."
+  echo "    Criei .env a partir do exemplo. PREENCHA as variáveis do backend (padrão: SUPABASE_URL e SUPABASE_SECRET_KEY) e rode de novo."
   exit 1
 fi
 set -a; . ./.env; set +a
-: "${SUPABASE_URL:?defina SUPABASE_URL no .env}"
-: "${SUPABASE_SECRET_KEY:?defina SUPABASE_SECRET_KEY no .env}"
-case "$SUPABASE_SECRET_KEY" in *xxx*|"") echo "    ERRO: SUPABASE_SECRET_KEY é placeholder"; exit 1 ;; esac
+case "${AMH_BACKEND:-supabase}" in
+  supabase)
+    : "${SUPABASE_URL:?defina SUPABASE_URL no .env}"
+    : "${SUPABASE_SECRET_KEY:?defina SUPABASE_SECRET_KEY no .env}"
+    case "$SUPABASE_SECRET_KEY" in *xxx*|"") echo "    ERRO: SUPABASE_SECRET_KEY é placeholder"; exit 1 ;; esac ;;
+  postgrest)
+    : "${AMH_API_URL:?defina AMH_API_URL no .env}"
+    : "${AMH_API_KEY:?defina AMH_API_KEY no .env}" ;;
+esac
 echo "    .env ok"
 
 if [ -n "${DATABASE_POOLER_URL:-}" ] && ! printf '%s' "${DATABASE_POOLER_URL}" | grep -q '<'; then
-  echo "==> migrações Supabase (idempotente)"
+  echo "==> migrações do Postgres (idempotente)"
   [ -d .venv ] || python3 -m venv .venv
   .venv/bin/pip install --quiet pg8000 >/dev/null 2>&1 || true
   .venv/bin/python scripts/migrate.py

@@ -11,6 +11,10 @@ describe("scrubEnv", () => {
       SUPABASE_PUBLISHABLE_KEY: "anon-strip",
       EMBED_KEY: "strip",
       DATABASE_URL: "postgres://user:pw@host/db",
+      DATABASE_POOLER_URL: "postgres://user:pw@host/db",
+      AMH_API_KEY: "jwt-strip",
+      S3_ACCESS_KEY: "strip",
+      S3_SECRET_KEY: "strip",
       SSH_KEY: "strip",
       LLAMACPP_API_KEY: "strip",
     });
@@ -22,6 +26,10 @@ describe("scrubEnv", () => {
       "SUPABASE_PUBLISHABLE_KEY",
       "EMBED_KEY",
       "DATABASE_URL",
+      "DATABASE_POOLER_URL",
+      "AMH_API_KEY",
+      "S3_ACCESS_KEY",
+      "S3_SECRET_KEY",
       "SSH_KEY",
       "LLAMACPP_API_KEY",
     ]) {

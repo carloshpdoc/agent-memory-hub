@@ -106,11 +106,22 @@ def _backend():
 def check_backend(rep, verbose):
     name, n, ms, err = _backend()
     if err:
-        rep.add("backend", "fail", err, "veja SUPABASE_URL/SECRET_KEY ou AMH_BACKEND no .env")
+        rep.add("backend", "fail", err, "veja AMH_BACKEND e as variáveis dele no .env")
     else:
         rep.add("backend", "ok", f"{name} · {n} sessões · ping {ms}ms",
                 extra={"backend": name, "sessions": n, "ping_ms": ms})
     return name
+
+
+def check_embeddings(rep, store):
+    """Pede um vetor de verdade. Fora do ar não derruba: a busca cai para texto."""
+    if not store.can_embed:
+        rep.add("embeddings", "warn", "não configurados: busca só por texto", required=False)
+        return
+    try:
+        rep.add("embeddings", "ok", f"{len(store.embed('ok'))} dimensões", required=False)
+    except Exception as e:
+        rep.add("embeddings", "warn", f"{type(e).__name__}: {e}", "a busca segue só por texto", required=False)
 
 
 def _mcp_handshake(env, server=None):
@@ -187,9 +198,9 @@ def check_client_configs(rep, env):
 
 
 def check_env(rep, env, backend, env_err):
-    # Supabase só é obrigatório quando o backend é o Supabase; no SQLite local, não.
-    required = ["SUPABASE_URL", "SUPABASE_SECRET_KEY"] if backend != "sqlite" else []
-    optional = ["EMBED_KEY", "EMBED_FN_URL", "DATABASE_URL", "AMH_BACKEND"]
+    from store import REQUIRED
+    required = REQUIRED.get(backend or (env.get("AMH_BACKEND") or "supabase").lower(), ())
+    optional = ["EMBED_KEY", "EMBED_URL", "EMBED_FN_URL", "DATABASE_URL", "AMH_BACKEND", "S3_BUCKET"]
     if env_err:
         rep.add("env", "fail", f"store.config não carregou: {env_err}", "cheque o .env")
         return
@@ -213,6 +224,9 @@ def main(argv):
     check_build(rep)
     backend = check_backend(rep, verbose)
     check_env(rep, env, backend, env_err)
+    if backend:
+        from store import get_store
+        check_embeddings(rep, get_store())
     check_mcp(rep, env, verbose)
     check_client_configs(rep, env)
 

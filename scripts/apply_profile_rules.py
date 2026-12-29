@@ -37,7 +37,7 @@ import sys
 HERE = os.path.dirname(os.path.abspath(__file__))
 REPO = os.path.dirname(HERE)
 sys.path.insert(0, HERE)
-from store import config, get_store  # noqa: E402
+from store import config, get_store, missing_config  # noqa: E402
 
 HEADER = (
     "<!-- agent-memory-hub: gerado por synthesize_profile.py + revisado por mim. "
@@ -85,7 +85,7 @@ def main(argv):
 
     store = get_store()
     if not store.configured:
-        print("ERRO: SUPABASE_URL/SECRET_KEY ausentes", file=sys.stderr)
+        print(f"ERRO: faltam no .env: {', '.join(missing_config())}", file=sys.stderr)
         return 1
 
     rows = store.profile_patterns(["approved"], require_rule=True, limit=200)

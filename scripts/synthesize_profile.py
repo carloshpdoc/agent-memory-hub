@@ -29,7 +29,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 REPO = os.path.dirname(HERE)
 sys.path.insert(0, HERE)
 from extract_facts import pick_caller  # noqa: E402  (reuse providers)
-from store import config, get_store  # noqa: E402
+from store import config, get_store, missing_config  # noqa: E402
 
 CATEGORIES = ["preference", "recurring_fix", "tooling_habit", "anti_pattern", "workflow"]
 
@@ -129,7 +129,7 @@ def main():
         return 1
     store = get_store()
     if not store.configured:
-        print("ERRO: SUPABASE_URL/SECRET_KEY ausentes", file=sys.stderr)
+        print(f"ERRO: faltam no .env: {', '.join(missing_config())}", file=sys.stderr)
         return 1
     max_patterns = int(g("MAX_PATTERNS", "15"))
     profile_path = g("PROFILE_PATH", os.path.join(REPO, "PROFILE.md"))

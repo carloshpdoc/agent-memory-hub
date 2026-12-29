@@ -9,16 +9,30 @@ still builds its own Supabase URLs is a migration to do, not a pattern to copy.
 from . import config
 
 BACKENDS = ("supabase", "sqlite", "postgrest")
+REQUIRED = {"supabase": ("SUPABASE_URL", "SUPABASE_SECRET_KEY"), "postgrest": ("AMH_API_URL", "AMH_API_KEY"),
+            "sqlite": ()}
+EMBED_VAR = {"supabase": "EMBED_KEY", "postgrest": "EMBED_URL", "sqlite": "EMBED_URL"}
 _store = None
+
+
+def backend_name():
+    name = (config.get("AMH_BACKEND") or config.get("MEM_BACKEND") or "supabase").lower()
+    if name not in BACKENDS:
+        raise ValueError(f"AMH_BACKEND={name!r} desconhecido; opções: {', '.join(BACKENDS)}")
+    return name
+
+
+def missing_config(embed=False):
+    """As variáveis que faltam para o backend em uso (embed: também a dos embeddings)."""
+    name = backend_name()
+    return [k for k in REQUIRED[name] + ((EMBED_VAR[name],) if embed else ()) if not config.get(k)]
 
 
 def get_store():
     """O backend configurado, criado uma vez por processo."""
     global _store
     if _store is None:
-        name = (config.get("AMH_BACKEND") or config.get("MEM_BACKEND") or "supabase").lower()
-        if name not in BACKENDS:
-            raise ValueError(f"AMH_BACKEND={name!r} desconhecido; opções: {', '.join(BACKENDS)}")
+        name = backend_name()
         if name == "sqlite":
             from .sqlite import SqliteStore
             _store = SqliteStore()

@@ -20,6 +20,7 @@ sys.path.insert(0, HERE)
 sys.path.insert(0, os.path.join(os.path.dirname(HERE), "hooks"))
 sys.path.insert(0, os.path.join(HERE, "adapters"))
 import memory_client as mc  # noqa: E402
+from store import missing_config  # noqa: E402
 from usage import claude_usage, codex_usage, cost_usd  # noqa: E402
 from codex import git_from_meta, session_meta  # noqa: E402
 
@@ -46,7 +47,7 @@ def codex_files(home=HOME):
 def main(argv):
     dry = "--dry-run" in argv
     if not (mc.URL and mc.KEY):
-        print("ERRO: SUPABASE_URL/SECRET_KEY ausentes no .env", file=sys.stderr)
+        print(f"ERRO: faltam no .env: {', '.join(missing_config())}", file=sys.stderr)
         return 1
     store = mc.get_store()
     missing = store.sessions_missing_usage(["claude-code", "codex"])

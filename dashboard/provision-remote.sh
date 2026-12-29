@@ -39,8 +39,12 @@ if [ ! -f "$APP_DIR/.env" ]; then
   { cat "$BOOT"; echo "DASHBOARD_TOKEN=$TOKEN"; } | sudo tee "$APP_DIR/.env" >/dev/null
   echo "    .env criado"
   echo "    >>> DASHBOARD_TOKEN (guarde; é o login do dashboard): $TOKEN"
-else
-  echo "    .env ja existe (token preservado)"
+elif [ -f "$BOOT" ]; then
+  sudo install -m 600 /dev/null "$APP_DIR/.env.new"
+  sudo python3 "$SRC_DIR/merge_env.py" "$APP_DIR/.env" "$BOOT" | sudo tee "$APP_DIR/.env.new" >/dev/null
+  sudo grep -q '^DASHBOARD_TOKEN=' "$APP_DIR/.env.new" || { echo "ERRO: .env novo sem DASHBOARD_TOKEN" >&2; exit 1; }
+  sudo mv "$APP_DIR/.env.new" "$APP_DIR/.env"
+  echo "    .env ja existe (backend atualizado, token preservado)"
 fi
 rm -f "$BOOT"  # a secret key nao fica largada no diretorio do ec2-user
 

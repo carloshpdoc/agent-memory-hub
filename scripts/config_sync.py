@@ -36,7 +36,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 REPO = os.path.dirname(HERE)
 sys.path.insert(0, HERE)
 from memory_client import ENV  # noqa: E402
-from store import get_store  # noqa: E402
+from store import get_store, missing_config  # noqa: E402
 from store.timefmt import parse_ts  # noqa: E402
 
 BACKUP_DIR = os.path.join(REPO, "backups", "skills")
@@ -616,7 +616,7 @@ def sync_settings_target(target, tool, path, shape, dry, note):
 def main(argv):
     dry = "--dry-run" in argv
     if not _store().configured:
-        print("ERRO: SUPABASE_URL/SECRET_KEY ausentes", file=sys.stderr)
+        print(f"ERRO: faltam no .env: {', '.join(missing_config())}", file=sys.stderr)
         return 1
     import fcntl
     lock = open(LOCK_PATH, "w")

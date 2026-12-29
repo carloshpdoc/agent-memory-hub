@@ -30,7 +30,7 @@ import ops_snapshot
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(os.path.dirname(HERE), "scripts"))
-from store import config, get_store  # noqa: E402
+from store import config, get_store, missing_config  # noqa: E402
 
 LOG_PATH = os.path.join(HERE, "capture.log")
 TOOL = "claude-code"
@@ -377,7 +377,7 @@ def main():
     env = config.ENV
     store = get_store()
     if not store.configured:
-        log("store sem configuração (SUPABASE_URL/SECRET_KEY ausentes no .env)")
+        log(f"faltam no .env: {', '.join(missing_config())}")
         report("erro", "store sem configuração")
         return 0
 

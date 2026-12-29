@@ -39,7 +39,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 REPO = os.path.dirname(HERE)
 sys.path.insert(0, HERE)
 from memory_client import ENV, URL, KEY, EK, embed, handoff  # noqa: E402  núcleo compartilhado
-from store import get_store  # noqa: E402
+from store import get_store, missing_config  # noqa: E402
 from store.embedder import EmbedUnavailable, warn_text_only  # noqa: E402
 from store.timefmt import parse_ts  # noqa: E402
 
@@ -789,7 +789,7 @@ def main(argv):
         cli = os.path.join(HERE, "capabilities", "cli.py")
         os.execv(sys.executable, [sys.executable, cli, *argv])
     if not (URL and KEY):
-        print("ERRO: SUPABASE_URL/SECRET_KEY ausentes no .env", file=sys.stderr)
+        print(f"ERRO: faltam no .env: {', '.join(missing_config())}", file=sys.stderr)
         return 1
     if not argv:
         repl(); return 0

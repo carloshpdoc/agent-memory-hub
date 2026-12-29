@@ -30,7 +30,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 REPO = os.path.dirname(HERE)
 sys.path.insert(0, HERE)
 from extract_facts import pick_caller  # noqa: E402
-from store import config, get_store  # noqa: E402
+from store import config, get_store, missing_config  # noqa: E402
 
 ENFORCE_PROMPT = """You turn a human code-workflow rule into a mechanical guard for shell commands, when possible.
 RULE: {rule}
@@ -115,7 +115,7 @@ def main(argv):
 
     store = get_store()
     if not store.configured:
-        print("ERRO: SUPABASE_URL/SECRET_KEY ausentes", file=sys.stderr)
+        print(f"ERRO: faltam no .env: {', '.join(missing_config())}", file=sys.stderr)
         return 1
     name, caller = pick_caller(g)
     if not caller:

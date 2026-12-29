@@ -53,7 +53,7 @@ REPO = os.path.dirname(os.path.dirname(HERE))   # scripts/adapters -> repo root
 sys.path.insert(0, os.path.join(REPO, "hooks"))
 sys.path.insert(0, os.path.join(REPO, "scripts"))
 sys.path.insert(0, HERE)
-from store import config, get_store  # noqa: E402
+from store import config, get_store, missing_config  # noqa: E402
 from capture_session import build_summary, fit_content, sanitize_text, strip_nul  # noqa: E402
 from project_key import project_key  # noqa: E402
 from codex import is_internal  # noqa: E402  (mesmo marcador nos prompts que o hub manda ao Cursor)
@@ -398,7 +398,7 @@ def main(argv):
     env = config.ENV
     store = get_store()
     if not store.configured:
-        print("ERRO: SUPABASE_URL/SECRET_KEY ausentes", file=sys.stderr)
+        print(f"ERRO: faltam no .env: {', '.join(missing_config())}", file=sys.stderr)
         return 1
     dirs = chat_dirs()
     if not dirs:

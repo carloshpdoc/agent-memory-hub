@@ -31,7 +31,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 REPO = os.path.dirname(HERE)
 sys.path.insert(0, os.path.join(REPO, "hooks"))
 sys.path.insert(0, HERE)
-from store import config, get_store  # noqa: E402
+from store import config, get_store, missing_config  # noqa: E402
 from project_key import fact_scope, normalise_key, parse_aliases, project_key  # noqa: E402
 
 PAGE = 1000
@@ -93,7 +93,7 @@ def main(argv):
     env = {**config.ENV, **os.environ}
     store = get_store()
     if not store.configured:
-        print("ERRO: faltam SUPABASE_URL/SUPABASE_SECRET_KEY", file=sys.stderr)
+        print(f"ERRO: faltam no .env: {', '.join(missing_config())}", file=sys.stderr)
         return 1
 
     if "--restore" in argv:

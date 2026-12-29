@@ -28,7 +28,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 REPO = os.path.dirname(os.path.dirname(HERE))   # scripts/adapters -> repo root
 sys.path.insert(0, os.path.join(REPO, "hooks"))
 sys.path.insert(0, os.path.join(REPO, "scripts"))
-from store import config, get_store  # noqa: E402
+from store import config, get_store, missing_config  # noqa: E402
 from capture_session import build_summary, fit_content, sanitize_text, strip_nul, is_internal  # noqa: E402
 from project_key import project_key  # noqa: E402
 from usage import codex_usage  # noqa: E402
@@ -130,7 +130,7 @@ def main(argv):
     env = config.ENV
     store = get_store()
     if not store.configured:
-        print("ERRO: SUPABASE_URL/SECRET_KEY ausentes", file=sys.stderr)
+        print(f"ERRO: faltam no .env: {', '.join(missing_config())}", file=sys.stderr)
         return 1
 
     files = sorted(glob.glob(os.path.join(SESSIONS, "**", "rollout-*.jsonl"), recursive=True))

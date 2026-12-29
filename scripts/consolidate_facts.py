@@ -26,7 +26,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 REPO = os.path.dirname(HERE)
 sys.path.insert(0, HERE)
 from extract_facts import parse_relation, pick_caller  # noqa: E402
-from store import config, get_store  # noqa: E402
+from store import config, get_store, missing_config  # noqa: E402
 
 REL_PROMPT = """Compare two facts about the same project. Remove redundancy WITHOUT losing information.
 A (newer): {a}
@@ -78,7 +78,7 @@ def main(argv):
         return 1
     store = get_store()
     if not store.configured:
-        print("ERRO: SUPABASE_URL/SECRET_KEY ausentes", file=sys.stderr)
+        print(f"ERRO: faltam no .env: {', '.join(missing_config())}", file=sys.stderr)
         return 1
     min_sim = float(g("MIN_SIM", "0.85"))
     max_pairs = int(g("DEFRAG_MAX_PAIRS", "60"))  # ~40s por julgamento; cabe em 1h

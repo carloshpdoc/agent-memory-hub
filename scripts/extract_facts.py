@@ -59,7 +59,7 @@ sys.path.insert(0, os.path.join(REPO, "hooks"))
 from project_key import fact_scope, parse_aliases  # noqa: E402
 from capture_session import INTERNAL_PROMPT_MARKER  # noqa: E402
 sys.path.insert(0, HERE)
-from store import config, get_store  # noqa: E402
+from store import config, get_store, missing_config  # noqa: E402
 from store.embedder import EmbedUnavailable  # noqa: E402
 ENV_PATH, load_env = config.ENV_PATH, config.load_env   # os scripts que reaproveitam este módulo ainda importam daqui
 
@@ -571,7 +571,7 @@ def main(argv=None):
 
     store = get_store()
     if not store.configured or not store.can_embed:
-        print("ERRO: faltam SUPABASE_URL/SECRET_KEY/EMBED_KEY", file=sys.stderr)
+        print(f"ERRO: faltam no .env: {', '.join(missing_config(embed=True))}", file=sys.stderr)
         return 1
     try:
         store.embed("ok")
