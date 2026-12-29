@@ -13,6 +13,9 @@ from .s3 import S3
 from .supabase import SupabaseStore
 
 
+SERVER_BACKUP = "server-backup"   # linha que server/backup-hub.sh grava em ops_status
+
+
 class PostgrestStore(SupabaseStore):
     name = "postgrest"
     rest_prefix = "/"
@@ -57,3 +60,13 @@ class PostgrestStore(SupabaseStore):
 
     def list_blobs(self, bucket):
         return {k[len(bucket) + 1:]: v for k, v in self._s3.list(f"{bucket}/").items()}
+
+    # ---- operação --------------------------------------------------------------------------
+    def ops_statuses(self):
+        """Só as máquinas: a linha do backup do servidor é lida por server_backup()."""
+        return [r for r in super().ops_statuses() if r["machine"] != SERVER_BACKUP]
+
+    def server_backup(self):
+        """O último backup do servidor ({updated_at, payload: {ok, bytes, error}}); None se nunca houve."""
+        rows = self.rest(f"ops_status?machine=eq.{SERVER_BACKUP}&select=updated_at,payload")
+        return rows[0] if rows else None

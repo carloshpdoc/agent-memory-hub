@@ -1,0 +1,10 @@
+[Unit]
+Description=agent-memory-hub daily backup
+
+[Timer]
+OnCalendar=*-*-* 08:00:00 UTC
+RandomizedDelaySec=10min
+Persistent=true
+
+[Install]
+WantedBy=timers.target

@@ -1,0 +1,12 @@
+[Unit]
+Description=agent-memory-hub daily backup to S3
+After=postgresql.service network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+User=postgres
+EnvironmentFile=/etc/amh-api/backup.env
+ExecStart=/opt/amh-api/backup-hub.sh
+WorkingDirectory=/
+Nice=10

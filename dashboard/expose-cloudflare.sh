@@ -1,13 +1,13 @@
 #!/usr/bin/env bash
 # Expoe o dashboard via Cloudflare Tunnel. Roda NO SERVIDOR (ec2-user + sudo).
-# Adiciona uma regra de ingress ($HOST -> localhost:8095) antes do catch-all
+# Adiciona uma regra de ingress ($HOST -> localhost:$PORT) antes do catch-all
 # e cria o registro DNS. Idempotente.
 set -euo pipefail
 
 # TUNNEL_ID e DASHBOARD_HOST chegam do deploy.sh (que le dashboard/deploy.env)
 TUNNEL_ID="${TUNNEL_ID:?TUNNEL_ID obrigatorio}"
 HOST="${DASHBOARD_HOST:?DASHBOARD_HOST obrigatorio}"
-PORT=8095
+PORT="${EXPOSE_PORT:-8095}"
 CFG=/etc/cloudflared/config.yml
 
 echo "==> [1/4] backup do config"

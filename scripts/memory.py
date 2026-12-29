@@ -527,8 +527,30 @@ def cmd_health(_args):
             print(dim(f"    {len(sub_missing)} sem o bloco → re-capture via backfill"))
 
     _health_nightly()
+    _health_backup()
 
     print(dim("\natalhos: search <termo> · recent · stats · profile · `DIGEST.md` (resumo)"))
+
+
+BACKUP_MAX_HOURS = 26
+
+
+def _health_backup():
+    """O backup diário do servidor (só no backend postgrest: no Supabase ele é gerenciado)."""
+    if S.name != "postgrest":
+        return
+    row = S.server_backup()
+    if not row:
+        print(f"{yellow('⚠')} backup      nenhum backup registrado pelo servidor")
+        return
+    p = row.get("payload") or {}
+    hours = (datetime.now(timezone.utc) - parse_ts(row["updated_at"])).total_seconds() / 3600
+    if not p.get("ok"):
+        print(f"{yellow('⚠')} backup      falhou há {hours:.0f} h: {p.get('error') or 'sem detalhe'}")
+    elif hours > BACKUP_MAX_HOURS:
+        print(f"{yellow('⚠')} backup      o último é de {hours:.0f} h atrás")
+    else:
+        print(f"{green('✓')} backup      há {hours:.0f} h, {p.get('bytes', 0) / 1e6:.0f} MB no S3")
 
 
 def _health_coverage(B, n, groups, state):
