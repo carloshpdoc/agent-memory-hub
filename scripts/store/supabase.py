@@ -18,23 +18,31 @@ from . import config
 from .schema import primary_key
 
 
+USER_AGENT = "agent-memory-hub"   # o padrão do urllib é barrado por alguns proxies (Cloudflare)
+
+
 class SupabaseStore:
     name = "supabase"
+    rest_prefix = "/rest/v1/"
 
     def __init__(self, url=None, key=None, embed_key=None):
         self.url = url if url is not None else config.get("SUPABASE_URL")
         self.key = key if key is not None else config.get("SUPABASE_SECRET_KEY")
         self.embed_key = embed_key if embed_key is not None else config.get("EMBED_KEY")
         self.headers = {"apikey": self.key or "", "Authorization": f"Bearer {self.key or ''}",
-                        "Content-Type": "application/json"}
+                        "Content-Type": "application/json", "User-Agent": USER_AGENT}
 
     @property
     def configured(self):
         return bool(self.url and self.key)
 
+    @property
+    def rest_url(self):
+        return f"{self.url}{self.rest_prefix}"
+
     # ---- PostgREST -----------------------------------------------------------------------
     def rest(self, path, timeout=20):
-        req = urllib.request.Request(f"{self.url}/rest/v1/{path}", headers=self.headers)
+        req = urllib.request.Request(f"{self.rest_url}{path}", headers=self.headers)
         return json.loads(urllib.request.urlopen(req, timeout=timeout).read())
 
     def rest_all(self, path, page=1000, timeout=20):
@@ -51,13 +59,13 @@ class SupabaseStore:
     def count(self, path):
         """Total exato de linhas via Content-Range, sem baixar as linhas."""
         sep = "&" if "?" in path else "?"
-        req = urllib.request.Request(f"{self.url}/rest/v1/{path}{sep}limit=1",
+        req = urllib.request.Request(f"{self.rest_url}{path}{sep}limit=1",
                                      headers={**self.headers, "Prefer": "count=exact"})
         with urllib.request.urlopen(req, timeout=20) as r:
             return int(r.headers["Content-Range"].rsplit("/", 1)[1])
 
     def rpc(self, name, body, timeout=30):
-        req = urllib.request.Request(f"{self.url}/rest/v1/rpc/{name}",
+        req = urllib.request.Request(f"{self.rest_url}rpc/{name}",
                                      data=json.dumps(body).encode(), method="POST", headers=self.headers)
         return json.loads(urllib.request.urlopen(req, timeout=timeout).read())
 
@@ -82,14 +90,14 @@ class SupabaseStore:
 
     def write(self, path, body, method="PATCH", prefer="return=minimal"):
         data = json.dumps(body).encode() if body is not None else None   # DELETE vai sem corpo
-        req = urllib.request.Request(f"{self.url}/rest/v1/{path}", data=data,
+        req = urllib.request.Request(f"{self.rest_url}{path}", data=data,
                                      method=method, headers={**self.headers, "Prefer": prefer})
         urllib.request.urlopen(req, timeout=20).read()
 
     def upsert(self, table, row, on_conflict, timeout=15):
         """Insere ou mescla pela(s) coluna(s) única(s) de on_conflict; devolve o status HTTP."""
         req = urllib.request.Request(
-            f"{self.url}/rest/v1/{table}?on_conflict={on_conflict}", data=json.dumps(row).encode("utf-8"),
+            f"{self.rest_url}{table}?on_conflict={on_conflict}", data=json.dumps(row).encode("utf-8"),
             method="POST", headers={**self.headers, "Prefer": "resolution=merge-duplicates,return=minimal"})
         with urllib.request.urlopen(req, timeout=timeout) as resp:
             return resp.status
@@ -106,7 +114,7 @@ class SupabaseStore:
 
     @property
     def _embed_headers(self):
-        return {"x-embed-key": self.embed_key or "", "Content-Type": "application/json"}
+        return {"x-embed-key": self.embed_key or "", "Content-Type": "application/json", "User-Agent": USER_AGENT}
 
     def embed_texts(self, texts, batch=EMBED_BATCH, max_fails=5):
         """Vetores de vários textos (modo `texts` da função). Corta o lote pela metade no limite
@@ -298,20 +306,20 @@ class SupabaseStore:
 
     def pending_chunk_sessions(self, limit):
         """Sessões cujo content mudou desde o último chunking: [{id, content, content_len}]."""
-        return json.loads(self._send(f"{self.url}/rest/v1/rpc/sessions_pending_chunks", {"max_rows": limit},
+        return json.loads(self._send(f"{self.rest_url}rpc/sessions_pending_chunks", {"max_rows": limit},
                                      {**self.headers, "Prefer": "return=representation"}))
 
     def replace_chunks(self, session_pk, chunks, content_len):
         """Troca os chunks da sessão e registra o tamanho coberto. chunks: [(idx, start, end, vetor)].
         Apagar-e-inserir não é atômico, mas chunked_len vai por último: uma falha no meio deixa a
         sessão pendente, e a próxima rodada refaz."""
-        self._send(f"{self.url}/rest/v1/session_chunks?session_fk=eq.{session_pk}", None,
+        self._send(f"{self.rest_url}session_chunks?session_fk=eq.{session_pk}", None,
                    self._write_headers, method="DELETE")
         if chunks:
-            self._send(f"{self.url}/rest/v1/session_chunks", [
+            self._send(f"{self.rest_url}session_chunks", [
                 {"session_fk": session_pk, "chunk_idx": i, "char_start": a, "char_end": b,
                  "embedding": json.dumps(e)} for i, a, b, e in chunks], self._write_headers)
-        self._send(f"{self.url}/rest/v1/sessions?id=eq.{session_pk}", {"chunked_len": content_len},
+        self._send(f"{self.rest_url}sessions?id=eq.{session_pk}", {"chunked_len": content_len},
                    self._write_headers, method="PATCH")
 
     # ---- busca -----------------------------------------------------------------------------
@@ -392,7 +400,7 @@ class SupabaseStore:
         """Atualiza só se o hash ainda é o esperado (concorrência otimista). Devolve quantas linhas
         mudaram: 0 = alguém salvou antes."""
         path = f"config_items?id=eq.{item_id}&hash=eq.{urllib.parse.quote(expect_hash or '', safe='')}"
-        req = urllib.request.Request(f"{self.url}/rest/v1/{path}", data=json.dumps(fields).encode(), method="PATCH",
+        req = urllib.request.Request(f"{self.rest_url}{path}", data=json.dumps(fields).encode(), method="PATCH",
                                      headers={**self.headers, "Prefer": "return=representation"})
         return len(json.loads(urllib.request.urlopen(req, timeout=20).read() or b"[]"))
 
