@@ -1,30 +1,18 @@
 """sql/ aplicado do zero num Postgres vazio (o banco novo da AWS nasce assim).
 Precisa de TEST_DATABASE_URL (Postgres com pgvector, ver CI); sem ela, pula."""
 import os
-import sys
-import uuid
 
 import pytest
 
-URL = os.environ.get("TEST_DATABASE_URL")
-pytestmark = pytest.mark.skipif(not URL, reason="TEST_DATABASE_URL ausente")
+from pgtools import ROOT, URL, temp_db
 
-ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-for d in ("scripts", "server"):
-    sys.path.insert(0, os.path.join(ROOT, d))
+pytestmark = pytest.mark.skipif(not URL, reason="TEST_DATABASE_URL ausente")
 
 
 @pytest.fixture
 def fresh():
-    """URL de um banco vazio, apagado no fim."""
-    import migrate
-    name = f"amh_t_{uuid.uuid4().hex[:8]}"
-    admin = migrate.connect(URL)
-    admin.autocommit = True
-    admin.cursor().execute(f"create database {name}")
-    yield URL.rsplit("/", 1)[0] + "/" + name
-    admin.cursor().execute(f"drop database {name} with (force)")
-    admin.close()
+    with temp_db(schema=False) as url:
+        yield url
 
 
 def test_fresh_schema_matches_store(fresh):

@@ -42,6 +42,6 @@ jobs:
       - run: python -m pip install --upgrade pip pytest pg8000
       - name: Postgres tests (a skip fails the job)
         run: |
-          python -m pytest tests/test_sql_fresh.py -q -rs | tee out.txt
+          python -m pytest tests/test_sql_fresh.py tests/test_pg_copy.py -q -rs | tee out.txt
           ! grep -q skipped out.txt
         shell: bash
