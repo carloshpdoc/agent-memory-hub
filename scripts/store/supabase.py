@@ -464,9 +464,9 @@ class SupabaseStore:
                     out.update(self.list_blobs(bucket, f"{prefix}{r['name']}/", page))
                 else:
                     out[prefix + r["name"]] = {"size": r["metadata"]["size"], "updated": r["updated_at"]}
-            if len(rows) < page:
+            if not rows:             # página curta não é fim: o servidor pode ter um limite menor
                 return out
-            offset += page
+            offset += len(rows)
 
     # ---- leituras de sessões e fatos (console, MCP, dashboard) -----------------------------
     def summaries(self, session_ids):

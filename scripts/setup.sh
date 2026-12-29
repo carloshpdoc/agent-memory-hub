@@ -33,7 +33,9 @@ case "${AMH_BACKEND:-supabase}" in
 esac
 echo "    .env ok"
 
-if [ -n "${DATABASE_POOLER_URL:-}" ] && ! printf '%s' "${DATABASE_POOLER_URL}" | grep -q '<'; then
+if [ "${AMH_BACKEND:-}" = postgrest ]; then
+  echo "==> migrações: puladas (no Postgres próprio quem aplica é server/deploy.sh)"
+elif [ -n "${DATABASE_POOLER_URL:-}" ] && ! printf '%s' "${DATABASE_POOLER_URL}" | grep -q '<'; then
   echo "==> migrações do Postgres (idempotente)"
   [ -d .venv ] || python3 -m venv .venv
   .venv/bin/pip install --quiet pg8000 >/dev/null 2>&1 || true

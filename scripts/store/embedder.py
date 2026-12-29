@@ -5,6 +5,7 @@ Same model and same cuts as the Supabase Edge Function (2000 chars, then 512 tok
 pooling, normalized), so its vectors are interchangeable with the ones already stored.
 Installed by scripts/install_embed_server.sh. Pure stdlib.
 """
+import http.client
 import json
 import sys
 import urllib.request
@@ -32,19 +33,21 @@ class LocalEmbedder:
                                      headers={"Content-Type": "application/json"})
         try:
             return json.loads(urllib.request.urlopen(req, timeout=self.timeout).read())
-        except (OSError, ValueError) as e:
+        except (OSError, ValueError, http.client.HTTPException) as e:
             raise EmbedUnavailable(f"servidor de embeddings fora do ar em {self.url}: {e}; "
                                    "rode scripts/install_embed_server.sh") from e
 
     def _tokens(self, text):
-        tokens = self._post("/tokenize", {"content": text[:MAX_CHARS], "add_special": True})["tokens"]
+        tokens = self._post("/tokenize", {"content": text[:MAX_CHARS], "add_special": True}).get("tokens")
+        if tokens is None:
+            raise EmbedUnavailable(f"{self.url}/tokenize não devolveu tokens (servidor errado?)")
         return tokens if len(tokens) <= MAX_TOKENS else tokens[:MAX_TOKENS - 1] + tokens[-1:]
 
     def embed_texts(self, texts):
         out = []
         for i in range(0, len(texts), BATCH):
             part = [self._tokens(t) for t in texts[i:i + BATCH]]
-            data = sorted(self._post("/v1/embeddings", {"input": part})["data"], key=lambda d: d["index"])
+            data = sorted(self._post("/v1/embeddings", {"input": part}).get("data") or [], key=lambda d: d["index"])
             vecs = [d["embedding"] for d in data]
             if len(vecs) != len(part) or any(len(v) != DIM for v in vecs):
                 raise EmbedUnavailable(f"{self.url} devolveu {len(vecs)} vetor(es) de {sorted({len(v) for v in vecs})} "

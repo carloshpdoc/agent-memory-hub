@@ -1,4 +1,5 @@
 """Embeddings locais (llama-server) e o que acontece quando ele está fora do ar."""
+import http.client
 import io
 import json
 import urllib.error
@@ -190,3 +191,15 @@ def test_extract_aborts_if_the_server_dies_midway(monkeypatch):
     monkeypatch.setattr(extract_facts, "_process_session", boom)
     with pytest.raises(EmbedUnavailable):
         extract_facts.process_batch(None, [], "x", s, 1, .9, .7)
+
+
+@pytest.mark.parametrize("failure", [http.client.IncompleteRead(b""), {"erro": 1}])
+def test_a_broken_answer_is_reported_as_unavailable(monkeypatch, failure):
+    class R:
+        def read(self):
+            if isinstance(failure, Exception):
+                raise failure
+            return json.dumps(failure).encode()
+    monkeypatch.setattr("urllib.request.urlopen", lambda *a, **k: R())
+    with pytest.raises(EmbedUnavailable):
+        LocalEmbedder("http://127.0.0.1:1").embed("x")

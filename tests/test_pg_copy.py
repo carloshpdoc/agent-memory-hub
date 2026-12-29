@@ -121,3 +121,26 @@ def test_different_columns_stop_the_copy(pair):
     _run(a, "alter table facts add column nova int")
     with pytest.raises(SystemExit, match="nova"):
         pg_copy.copy(a, b)
+
+
+def test_swapped_direction_is_refused(pair):
+    import pg_copy
+    a, b = pair
+    pg_copy.copy(a, b)
+    _run(a, "insert into sessions (tool, machine, session_id, ended_at, content) values ('t','m','s3',now(),'depois')")
+    with pytest.raises(SystemExit, match="mais recente"):
+        pg_copy.copy(b, a, replace=True)
+    assert _run(a, "select count(*) from sessions")[0][0] == 3
+    assert _clean(pg_copy.copy(b, a, replace=True, discard_newer=True))
+    assert _run(a, "select count(*) from sessions")[0][0] == 2
+
+
+def test_the_server_backup_row_stays_where_it_is(pair):
+    import pg_copy
+    a, b = pair
+    row = "insert into ops_status (machine, payload) values ('server-backup','{\"ok\": true}')"
+    _run(b, row)
+    assert _clean(pg_copy.copy(a, b)) and _clean(pg_copy.verify(a, b))        # nem conta como dado no destino
+    assert _run(b, "select count(*) from ops_status where machine='server-backup'")[0][0] == 1
+    assert _clean(pg_copy.copy(b, a, replace=True))
+    assert _run(a, "select count(*) from ops_status where machine='server-backup'")[0][0] == 0

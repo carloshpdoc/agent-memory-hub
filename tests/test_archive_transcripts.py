@@ -26,3 +26,11 @@ def test_excluded_matches_cwd_or_project_key():
 def test_object_path_is_safe_and_scoped():
     assert at.object_path("codex", "My Mac.local", "01a1-x") == "codex/My_Mac.local/01a1-x.jsonl.gz"
     assert at.object_path("claude-code", "m", "sid", "agent-1") == "claude-code/m/sid/agent-1.jsonl.gz"
+
+
+def test_each_backend_has_its_own_sent_list(monkeypatch):
+    """Enviado ao Supabase não conta como enviado ao S3 (e a lista antiga continua valendo)."""
+    monkeypatch.setattr(at, "backend_name", lambda: "supabase")
+    old = at.state_path()
+    monkeypatch.setattr(at, "backend_name", lambda: "postgrest")
+    assert old.endswith("/.archive-state.json") and at.state_path().endswith("/.archive-state-postgrest.json")

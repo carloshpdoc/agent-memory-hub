@@ -35,7 +35,7 @@ EXPOSE=0
 [[ "${1:-}" == "--expose" ]] && EXPOSE=1
 
 env_value() {  # le uma chave do .env local sem dar source (valores podem ter caracteres especiais)
-  grep -E "^$1=" "$REPO/.env" | tail -1 | cut -d= -f2- | sed -e 's/^["'\'']//' -e 's/["'\'']$//'
+  { grep -E "^$1=" "$REPO/.env" || true; } | tail -1 | cut -d= -f2- | sed -e 's/^["'\'']//' -e 's/["'\'']$//'
 }
 
 STAGE="$(mktemp -d -t amh-dashboard.XXXXXX)"

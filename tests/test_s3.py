@@ -116,3 +116,13 @@ def test_supabase_get_blob(net):
     net.replies = [b"abc"]
     assert SupabaseStore(url="https://h", key="k").get_blob("transcripts", "a b.gz") == b"abc"
     assert net[0].get_method() == "GET" and net[0].full_url == "https://h/storage/v1/object/transcripts/a%20b.gz"
+
+
+def test_supabase_listing_survives_a_smaller_server_page(monkeypatch):
+    """O servidor pode devolver menos que o limite pedido: só uma página vazia encerra."""
+    from store.supabase import SupabaseStore
+    names = [f"f{i}" for i in range(5)]
+    s = SupabaseStore(url="https://x", key="k")
+    monkeypatch.setattr(s, "_send", lambda url, body, headers, **k: json.dumps(
+        [{"id": "1", "name": n, "updated_at": "t", "metadata": {"size": 1}} for n in names[body["offset"]:body["offset"] + 2]]))
+    assert sorted(s.list_blobs("b")) == names

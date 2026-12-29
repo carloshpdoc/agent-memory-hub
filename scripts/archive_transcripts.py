@@ -36,7 +36,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 REPO = os.path.dirname(HERE)
 sys.path.insert(0, os.path.join(HERE, "adapters"))
 from memory_client import ENV  # noqa: E402
-from store import get_store, missing_config  # noqa: E402
+from store import backend_name, get_store, missing_config  # noqa: E402
 from capture_session import sanitize_text  # noqa: E402
 from project_key import project_key  # noqa: E402
 import codex  # noqa: E402
@@ -119,9 +119,15 @@ def cursor_sources():
         con.close()
 
 
+def state_path():
+    """Uma lista de enviados por backend: o que foi para um arquivo não está no outro."""
+    name = backend_name()
+    return STATE_PATH if name == "supabase" else STATE_PATH.replace(".json", f"-{name}.json")
+
+
 def load_state():
     try:
-        return json.load(open(STATE_PATH))
+        return json.load(open(state_path()))
     except (OSError, ValueError):
         return {}
 
@@ -167,9 +173,9 @@ def main(argv):
                     failed += 1
                     print(f"  erro {obj}: {e}", file=sys.stderr)
             if not dry and sent % 20 == 0:
-                json.dump(state, open(STATE_PATH, "w"))
+                json.dump(state, open(state_path(), "w"))
     if not dry:
-        json.dump(state, open(STATE_PATH, "w"))
+        json.dump(state, open(state_path(), "w"))
     print(f"{'(dry-run) ' if dry else ''}{sent} arquivo(s) enviado(s) ({size / 1e6:.1f} MB gzip); "
           f"{unchanged} sem mudança; {skipped_work} sessão(ões) de trabalho excluída(s)"
           + (f"; {failed} falha(s)" if failed else ""))

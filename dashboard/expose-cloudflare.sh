@@ -11,10 +11,11 @@ PORT="${EXPOSE_PORT:-8095}"
 CFG=/etc/cloudflared/config.yml
 
 echo "==> [1/4] backup do config"
-sudo cp "$CFG" "${CFG}.bak.$(date +%s)"
+BAK="${CFG}.bak.$(date +%s)"
+sudo cp "$CFG" "$BAK"
 
 echo "==> [2/4] insere ingress (se ainda nao existe)"
-if sudo grep -q "$HOST" "$CFG"; then
+if sudo grep -qE "hostname:[[:space:]]*${HOST//./\\.}[[:space:]]*\$" "$CFG"; then
   echo "    ja presente, pulando"
 else
   sudo python3 - "$CFG" "$HOST" "$PORT" <<'PY'
@@ -35,6 +36,12 @@ if not inserted:
 open(cfg, "w").write("\n".join(out) + "\n")
 print("    regra inserida")
 PY
+fi
+# o mesmo tunel serve os outros apps: config invalido volta ao anterior, sem restart
+if ! sudo cloudflared tunnel --config "$CFG" ingress validate; then
+  sudo cp "$BAK" "$CFG"
+  echo "ERRO: config do tunel invalido; restaurado de $BAK" >&2
+  exit 1
 fi
 
 echo "==> [3/4] DNS route (cria CNAME $HOST -> tunnel)"
