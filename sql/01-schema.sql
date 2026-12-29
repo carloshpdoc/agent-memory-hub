@@ -12,6 +12,10 @@ create table if not exists public.sessions (
   metadata     jsonb not null default '{}'::jsonb
 );
 
+-- identidade da sessão entre máquinas: a captura regrava a mesma linha a cada turno
+alter table public.sessions add column if not exists session_id text;
+create unique index if not exists sessions_session_id_key on public.sessions (session_id);
+
 -- busca full-text (Fase 1, sem embeddings)
 alter table public.sessions
   add column if not exists content_tsv tsvector
