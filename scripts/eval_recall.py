@@ -149,7 +149,7 @@ def run_gold(path, project, k, verbose):
 
 def report(mode, n, m, project, k):
     scope = f" · project={project}" if project else ""
-    path = "hybrid (semantic+keyword)" if EK else "keyword (no EMBED_KEY)"
+    path = "hybrid (semantic+keyword)" if EK else "keyword (no embeddings)"
     print(f"\nagent-memory-hub · recall eval [{mode}]  n={n} · k={k} · {path}{scope}")
     for key in sorted(m):
         if key.startswith("hit@"):
@@ -176,6 +176,8 @@ def main(argv):
             verbose = True; i += 1
         else:
             print(f"arg desconhecido: {a}", file=sys.stderr); return 2
+    if EK:
+        S.embed("ok")   # servidor fora do ar aborta: a queda para texto mediria outra coisa
     if mode == "gold":
         return run_gold(gold, project, k, verbose)
     return run_auto(n, project, k, verbose, spread)

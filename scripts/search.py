@@ -18,6 +18,7 @@ import sys
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 from store import config, get_store  # noqa: E402
+from store.embedder import EmbedUnavailable, warn_text_only  # noqa: E402
 
 
 RERANK_PROMPT = """Rank the snippets by relevance to the QUERY (most relevant first).
@@ -84,11 +85,17 @@ def main(argv):
         return 2
 
     store = get_store()
-    if not store.configured or not config.get("EMBED_KEY"):
+    if not store.configured or not store.can_embed:
         print("ERRO: SUPABASE_URL/SECRET_KEY/EMBED_KEY ausentes", file=sys.stderr)
         return 1
 
-    rows = store.hybrid_search(query, store.embed(query), 15 if rerank else 5, project)
+    n = 15 if rerank else 5
+    try:
+        rows = store.hybrid_search(query, store.embed(query), n, project)
+    except EmbedUnavailable as e:
+        warn_text_only(e)
+        rows = [{**r, "content": r.get("summary") or r.get("content"), "score": 0.0}
+                for r in store.fts_sessions(query, project, n)]
     if rerank:
         rows = llm_rerank(query, rows, config.ENV)
     rows = rows[:5]

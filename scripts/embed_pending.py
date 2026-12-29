@@ -22,6 +22,7 @@ import urllib.error
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 from store import config, get_store  # noqa: E402
+from store.embedder import EmbedUnavailable  # noqa: E402
 
 CHUNK_CHARS = 1500                       # under the embed function's 2000-char slice
 MAX_CHUNKS = 48                          # per session; longer ones are sampled evenly
@@ -79,6 +80,8 @@ def chunk_pending(store, max_seconds):
             try:
                 chunks += chunk_session(store, row)
                 done += 1
+            except EmbedUnavailable:
+                raise                       # o problema é o servidor, não a sessão
             except Exception as e:
                 failed.add(row["id"])
                 print(f"falha ao chunkar {row['id']}: {e}", file=sys.stderr)
@@ -87,7 +90,15 @@ def chunk_pending(store, max_seconds):
 
 def main():
     store = get_store()
-    if not store.configured or not config.get("EMBED_KEY"):
+    try:
+        return run(store)
+    except EmbedUnavailable as e:
+        print(f"{e}\n{store.pending_embed_count()} sessão(ões) sem vetor; ficam pra próxima rodada", file=sys.stderr)
+        return 1
+
+
+def run(store):
+    if not store.configured or not store.can_embed:
         print("ERRO: SUPABASE_URL/SUPABASE_SECRET_KEY/EMBED_KEY ausentes", file=sys.stderr)
         return 1
 
@@ -115,6 +126,8 @@ def main():
             else:
                 print(f"HTTP {e.code}", file=sys.stderr)
                 return 1
+        except EmbedUnavailable:
+            raise
         except Exception:
             fails += 1
             if fails > 25:

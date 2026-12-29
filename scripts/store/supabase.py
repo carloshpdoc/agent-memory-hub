@@ -37,6 +37,11 @@ class SupabaseStore:
         return bool(self.url and self.key)
 
     @property
+    def can_embed(self):
+        """Há busca semântica configurada (o serviço ainda pode estar fora do ar)."""
+        return bool(self.embed_key)
+
+    @property
     def rest_url(self):
         return f"{self.url}{self.rest_prefix}"
 
@@ -524,6 +529,10 @@ class SupabaseStore:
         return {r["session_id"] for r in self.rest_all(
             "sessions?select=session_id&content=like.*" + urllib.parse.quote("--- subagent ") + "*")
             if r.get("session_id")}
+
+    def pending_embed_count(self):
+        """Sessões ainda sem vetor."""
+        return self.count("sessions?embedding=is.null&select=id")
 
     def pending_fact_count(self):
         return self.count("sessions?facts_extracted_at=is.null&select=id")

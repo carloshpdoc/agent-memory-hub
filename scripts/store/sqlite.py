@@ -151,6 +151,10 @@ class SqliteStore:
     def configured(self):
         return True
 
+    @property
+    def can_embed(self):
+        return bool(config.get("EMBED_URL") or self.embed_key)
+
     # ---- conexão ---------------------------------------------------------------------------
     def _conn(self):
         conn = getattr(self._local, "conn", None)
@@ -244,10 +248,15 @@ class SqliteStore:
     # ---- embeddings ------------------------------------------------------------------------
     @property
     def embedder(self):
-        """Quem gera os vetores. Até a fase 3 (modelo local), a Edge Function do Supabase."""
+        """Quem gera os vetores: o servidor local (EMBED_URL) ou, sem ele, a Edge Function do Supabase."""
         if self._embedder is None:
-            from .supabase import SupabaseStore
-            self._embedder = SupabaseStore()
+            url = config.get("EMBED_URL")
+            if url:
+                from .embedder import LocalEmbedder
+                self._embedder = LocalEmbedder(url)
+            else:
+                from .supabase import SupabaseStore
+                self._embedder = SupabaseStore()
         return self._embedder
 
     def embed(self, text):
@@ -741,6 +750,9 @@ class SqliteStore:
         return {r["session_id"] for r in self._q(
             "select session_id from sessions where session_id is not null and instr(content, ?) > 0",
             (SUBAGENT_SEP.strip("\n"),))}
+
+    def pending_embed_count(self):
+        return self._scalar("select count(*) from sessions where embedding is null")
 
     def pending_fact_count(self):
         return self._scalar("select count(*) from sessions where facts_extracted_at is null")

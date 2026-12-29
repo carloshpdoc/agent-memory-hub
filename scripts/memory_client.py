@@ -18,12 +18,13 @@ sys.path.insert(0, HERE)
 from recall_session import topic_key  # noqa: E402  (same topic rule as SessionStart recall)
 from handoff import build_handoff  # noqa: E402
 from store import config as _config, get_store  # noqa: E402  (onde a memória mora: store/)
+from store.embedder import EmbedUnavailable, warn_text_only  # noqa: E402
 
 # Nomes que o console, o MCP server e os scripts importam daqui. Todo acesso à memória é uma
 # operação do store (scripts/store/); consulta nova vira operação lá, não string aqui.
 ENV_PATH, ENV, load_env = _config.ENV_PATH, _config.ENV, _config.load_env
 _S = get_store()
-URL, KEY, EK = _S.url, _S.key, _S.embed_key
+URL, KEY, EK = _S.url, _S.key, _S.can_embed   # EK: há busca semântica configurada
 embed, best_chunks, match_facts, fact_machines = _S.embed, _S.best_chunks, _S.match_facts, _S.fact_machines
 
 
@@ -78,12 +79,17 @@ def ranked_sessions(query, project=None, limit=8, embedding=None):
 
 
 def recall(query, project=None, limit=8):
-    """Busca híbrida (semântica+keyword se houver EMBED_KEY; senão full-text). O `text` é o
+    """Busca híbrida (semântica+keyword se houver embeddings; senão, ou com o servidor fora do ar, full-text). O `text` é o
     trecho que casou com a query (best_chunks); cai para summary e depois head do content."""
     if not query:
         return []
+    rows = None
     if EK:
-        rows = ranked_sessions(query, project, limit)
+        try:
+            rows = ranked_sessions(query, project, limit)
+        except EmbedUnavailable as e:
+            warn_text_only(e)
+    if rows is not None:
         return [{"session_id": r.get("session_id"), "project": r.get("project"),
                  "score": round(r["score"], 3) if r.get("score") is not None else None,
                  "text": r.get("chunk") or _line(r.get("summary")) or _line(r.get("content"))}

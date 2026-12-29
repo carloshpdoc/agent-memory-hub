@@ -72,7 +72,7 @@ def retrieve(question, project=None, k=TOP_SESSIONS, terms=None):
     """{"sessions": [...], "facts": [...]}: as sessões mais relevantes (com os trechos que
     importam) e os fatos válidos mais próximos da pergunta, sem os de trabalho (work_terms)."""
     if not mc.EK:
-        raise RuntimeError("EMBED_KEY ausente no .env: o amh ask precisa da busca semântica")
+        raise RuntimeError("EMBED_KEY (ou EMBED_URL) ausente no .env: o amh ask precisa da busca semântica")
     terms = work_terms() if terms is None else terms
     emb = mc.embed(question)
     rows = mc.ranked_sessions(question, project, k * OVERFETCH_WORK if terms else k, embedding=emb)

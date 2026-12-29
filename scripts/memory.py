@@ -40,6 +40,7 @@ REPO = os.path.dirname(HERE)
 sys.path.insert(0, HERE)
 from memory_client import ENV, URL, KEY, EK, embed, handoff  # noqa: E402  núcleo compartilhado
 from store import get_store  # noqa: E402
+from store.embedder import EmbedUnavailable, warn_text_only  # noqa: E402
 from store.timefmt import parse_ts  # noqa: E402
 
 S = get_store()   # onde a memória mora (scripts/store/)
@@ -87,14 +88,19 @@ def cmd_search(args):
     query = " ".join(args).strip()
     if not query:
         print("uso: search [--project P] <query>"); return
+    rows = None
     if EK:
-        rows = S.hybrid_search(query, embed(query), 8, project)
+        try:
+            rows = S.hybrid_search(query, embed(query), 8, project)
+        except EmbedUnavailable as e:
+            warn_text_only(e)
+    if rows is not None:
         for r in rows:
             score = f"{r['score']:.3f}"
             print(f"{green(score)}  {yellow(r.get('project', '?'))} "
                   f"{dim('· ' + (r.get('machine') or '?'))}")
             print(f"  {dim(r.get('session_id', '')[:8])} {one_line(r.get('content'))}")
-    else:  # sem EMBED_KEY: full-text only
+    else:  # sem embeddings: full-text only
         rows = S.fts_sessions(query, project, 8)
         for r in rows:
             print(f"{yellow(r.get('project', '?'))} {dim('· ' + (r.get('machine') or '?'))}")

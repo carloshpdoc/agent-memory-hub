@@ -60,6 +60,7 @@ from project_key import fact_scope, parse_aliases  # noqa: E402
 from capture_session import INTERNAL_PROMPT_MARKER  # noqa: E402
 sys.path.insert(0, HERE)
 from store import config, get_store  # noqa: E402
+from store.embedder import EmbedUnavailable  # noqa: E402
 ENV_PATH, load_env = config.ENV_PATH, config.load_env   # os scripts que reaproveitam este módulo ainda importam daqui
 
 MAX_CONTENT = 12000
@@ -473,6 +474,8 @@ def process_batch(g, callers, provider, store, batch, dedup_sim, supersede_sim,
         try:
             stored, sup = _process_session(s, g, callers, used_tally, store,
                                            dedup_sim, supersede_sim, known_keys, aliases)
+        except EmbedUnavailable:
+            raise                           # sem vetores nada é gravado: não gastar LLM nas próximas
         except Exception as e:
             failed.add(s["id"])
             print(f"sessao {s['session_id']} falhou ({type(e).__name__}: {e}); fica pra proxima rodada",
@@ -567,9 +570,16 @@ def main(argv=None):
         return 1
 
     store = get_store()
-    if not store.configured or not g("EMBED_KEY"):
+    if not store.configured or not store.can_embed:
         print("ERRO: faltam SUPABASE_URL/SECRET_KEY/EMBED_KEY", file=sys.stderr)
         return 1
+    try:
+        store.embed("ok")
+    except EmbedUnavailable as e:
+        print(f"{e}\nextração adiada: as sessões seguem na fila", file=sys.stderr)
+        return 1
+    except OSError:
+        pass   # falha passageira da Edge Function: cada sessão tenta de novo por conta própria
     batch = int(g("BATCH", "4"))
     dedup_sim = float(g("DEDUP_SIM", "0.90"))
     supersede_sim = float(g("SUPERSEDE_SIM", "0.75"))
