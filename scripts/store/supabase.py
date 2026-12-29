@@ -448,6 +448,26 @@ class SupabaseStore:
                    {**self.headers, "Content-Type": content_type, "x-upsert": "true"}, timeout=timeout,
                    raw=data)
 
+    def get_blob(self, bucket, path):
+        return self._send(f"{self.url}/storage/v1/object/{bucket}/{urllib.parse.quote(path)}", None, self.headers,
+                          method="GET", timeout=120)
+
+    def list_blobs(self, bucket, prefix="", page=1000):
+        """{caminho: {"size", "updated"}} de tudo no bucket (a API lista uma pasta por vez)."""
+        out, offset = {}, 0
+        while True:
+            rows = json.loads(self._send(f"{self.url}/storage/v1/object/list/{bucket}", {
+                "prefix": prefix, "limit": page, "offset": offset, "sortBy": {"column": "name", "order": "asc"}},
+                self.headers))
+            for r in rows:
+                if r.get("id") is None:          # pasta
+                    out.update(self.list_blobs(bucket, f"{prefix}{r['name']}/", page))
+                else:
+                    out[prefix + r["name"]] = {"size": r["metadata"]["size"], "updated": r["updated_at"]}
+            if len(rows) < page:
+                return out
+            offset += page
+
     # ---- leituras de sessões e fatos (console, MCP, dashboard) -----------------------------
     def summaries(self, session_ids):
         """{session_id: summary}."""
